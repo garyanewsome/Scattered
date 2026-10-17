@@ -25,7 +25,7 @@ juce_add_plugin(Scatter
     VERSION "0.1.0"
     COMPANY_NAME "Gary A. Newsome"
     COMPANY_COPYRIGHT "Gary A. Newsome"
-    BUNDLE_ID "com.garyanewsome.Scatter"
+    BUNDLE_ID "com.garyanewsome.ScatterLoop"
     IS_SYNTH TRUE
     NEEDS_MIDI_INPUT TRUE
     NEEDS_MIDI_OUTPUT FALSE
@@ -33,9 +33,9 @@ juce_add_plugin(Scatter
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     COPY_PLUGIN_AFTER_BUILD FALSE
     PLUGIN_MANUFACTURER_CODE "Gary"
-    PLUGIN_CODE "Scat"
+    PLUGIN_CODE "ScLp"
     FORMATS VST3 AU Standalone
-    PRODUCT_NAME "Scatter"
+    PRODUCT_NAME "Scatter Loop"
 )
 
 target_sources(Scatter PRIVATE

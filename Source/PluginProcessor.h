@@ -21,7 +21,7 @@ public:
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
 
-    const juce::String getName() const override { return "Scatter"; }
+    const juce::String getName() const override { return "Scatter Loop"; }
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
@@ -42,6 +42,7 @@ public:
     // Read by the editor for display. Each is a plain atomic, written by the audio thread.
     std::atomic<float> playheadBeat { 0.0f };
     std::atomic<bool> running { false };
+    std::atomic<long long> currentLoop { 0 };
     std::atomic<uint32_t> laneHits[scatter::kLanes] {};
 
     juce::AudioProcessorValueTreeState apvts;

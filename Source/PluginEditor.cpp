@@ -1,1 +1,453 @@
 #include "PluginEditor.h"
+#include "Presets.h"
+
+namespace {
+constexpr int kBaseWidth = 1200;
+constexpr int kBaseHeight = 740;
+constexpr int kHeaderHeight = 70;
+constexpr int kGridHeight = 292;
+constexpr int kControlsHeight = 150;
+using LAF = ScatterLookAndFeel;
+
+juce::String pct(double v) { return juce::String(juce::roundToInt(v * 100.0)) + " %"; }
+double pctFrom(const juce::String& t) { return t.retainCharacters("+-.0123456789").getDoubleValue() / 100.0; }
+} // namespace
+
+//==============================================================================
+ScatterAudioProcessorEditor::ScatterAudioProcessorEditor(ScatterAudioProcessor& p)
+    : AudioProcessorEditor(&p), audioProcessor(p)
+{
+    setLookAndFeel(&lookAndFeel);
+    const auto white = LAF::white;
+
+    // ---- header
+    addChoice(syncBox, "sync", juce::StringArray("HOST", "FREE RUN"),
+              "HOST locks the loop to your DAW's tempo and transport. FREE RUN plays on its own clock, "
+              "which is what the standalone app uses.", white);
+    addChoice(barsBox, "bars", juce::StringArray("1 BAR", "2 BARS", "4 BARS", "8 BARS"),
+              "How long the loop is before it comes back round.", white);
+    addToggle(playToggle, "play", "PLAY", "Starts and stops the loop when SYNC is on FREE RUN.", white);
+    addToggle(midiSeedToggle, "midi_seed", "MIDI SEED",
+              "When on, each MIDI key you play picks a different loop. The same key always gives the same loop.", white);
+    addKnob(tempoKnob, "tempo", "TEMPO", "Speed in beats per minute. Used when there is no host tempo, such as free run.", white);
+    tempoKnob.slider.textFromValueFunction = [](double v) { return juce::String(juce::roundToInt(v)) + " bpm"; };
+
+    // ---- generator
+    for (auto* b : {&rollBeats, &rollSounds, &rollAll}) addAndMakeVisible(*b);
+    rollBeats.setButtonText("ROLL BEATS");
+    rollSounds.setButtonText("ROLL SOUNDS");
+    rollAll.setButtonText("ROLL ALL");
+    rollBeats.setTooltip("Throw the dice for a brand new loop, keeping the same sounds.");
+    rollSounds.setTooltip("Throw the dice for a new set of drum sounds, keeping the same loop.");
+    rollAll.setTooltip("Throw the dice for everything: a new loop and new sounds.");
+    rollBeats.setColour(juce::TextButton::textColourOffId, LAF::laneColour(3));
+    rollSounds.setColour(juce::TextButton::textColourOffId, LAF::laneColour(4));
+    rollAll.setColour(juce::TextButton::textColourOffId, LAF::laneColour(7));
+    rollBeats.onClick = [this] { rollParam("pattern_seed"); };
+    rollSounds.onClick = [this] { rollParam("kit_seed"); };
+    rollAll.onClick = [this] { rollParam("pattern_seed"); rollParam("kit_seed"); };
+
+    auto setupSeed = [this](juce::Slider& s, const char* id, std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>& att, const juce::String& tip) {
+        s.setSliderStyle(juce::Slider::IncDecButtons);
+        s.setIncDecButtonsMode(juce::Slider::incDecButtonsNotDraggable);
+        s.setTextBoxStyle(juce::Slider::TextBoxLeft, false, 70, 22);
+        s.setTooltip(tip);
+        att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(audioProcessor.apvts, id, s);
+        addAndMakeVisible(s);
+    };
+    beatSeed.textFromValueFunction = [](double v) { return "BEAT " + juce::String(juce::roundToInt(v)); };
+    soundSeed.textFromValueFunction = [](double v) { return "SOUND " + juce::String(juce::roundToInt(v)); };
+    for (auto* sd : {&beatSeed, &soundSeed})
+        sd->valueFromTextFunction = [](const juce::String& t) { return (double) t.retainCharacters("0123456789").getIntValue(); };
+    setupSeed(beatSeed, "pattern_seed", beatSeedAtt, "The beat seed. The same number always gives the same loop, so write down ones you love.");
+    setupSeed(soundSeed, "kit_seed", soundSeedAtt, "The sound seed. The same number always gives the same set of drum sounds.");
+
+    addKnob(density, "density", "DENSITY", "How busy the loop is. Low is a few hits, high is wall to wall.", LAF::laneColour(0));
+    density.slider.textFromValueFunction = pct; density.slider.valueFromTextFunction = pctFrom;
+    addKnob(chaos, "chaos", "CHAOS",
+            "How strange it gets. Low is a recognisable groove. High brings odd subdivisions, rolls, flams, "
+            "reversed and pitched hits, and patterns that cycle against each other.", LAF::laneColour(7));
+    chaos.slider.textFromValueFunction = pct; chaos.slider.valueFromTextFunction = pctFrom;
+    addKnob(mutate, "mutate", "MUTATE", "How much the loop changes each time round. Zero repeats exactly. High keeps it evolving.", LAF::laneColour(3));
+    mutate.slider.textFromValueFunction = pct; mutate.slider.valueFromTextFunction = pctFrom;
+    addKnob(swing, "swing", "SWING", "Pushes the off-beat 16th notes later for a looser, shuffled feel.", LAF::laneColour(1));
+    swing.slider.textFromValueFunction = pct; swing.slider.valueFromTextFunction = pctFrom;
+    addKnob(reverb, "reverb", "SPACE", "A little room around the drums.", LAF::laneColour(5));
+    reverb.slider.textFromValueFunction = pct; reverb.slider.valueFromTextFunction = pctFrom;
+    addKnob(master, "master", "MASTER", "Overall level in decibels.", white);
+    master.slider.textFromValueFunction = [](double v) { return juce::String(v, 1) + " dB"; };
+
+    // ---- lanes
+    for (int i = 0; i < scatter::kLanes; ++i) {
+        const auto colour = LAF::laneColour(i);
+        const juce::String n = juce::String(i + 1);
+        addKnob(laneVol[i], "lane" + n + "_vol", "LEVEL", "Level of lane " + n + ".", colour);
+        laneVol[i].slider.textFromValueFunction = pct; laneVol[i].slider.valueFromTextFunction = pctFrom;
+        addToggle(laneMute[i], "lane" + n + "_mute", "MUTE", "Silences lane " + n + " without losing its place in the loop.", colour);
+        laneName[i].setJustificationType(juce::Justification::centred);
+        laneName[i].setColour(juce::Label::textColourId, colour);
+        laneName[i].setTooltip("The drum sound playing in lane " + n + ". Roll sounds to change it.");
+        addAndMakeVisible(laneName[i]);
+    }
+    for (auto* k : {&tempoKnob, &density, &chaos, &mutate, &swing, &reverb, &master}) k->slider.updateText();
+    beatSeed.updateText(); soundSeed.updateText();
+    for (auto& k : laneVol) k.slider.updateText();
+
+    // ---- presets
+    presetBox.setTextWhenNothingSelected("- PRESET -");
+    presetBox.setTooltip("Choose a factory or saved preset.");
+    presetBox.setColour(juce::ComboBox::outlineColourId, white.withAlpha(0.7f));
+    presetBox.onChange = [this] {
+        audioProcessor.apvts.state.setProperty("presetName", presetBox.getItemText(presetBox.getSelectedItemIndex()), nullptr);
+        const int id = presetBox.getSelectedId();
+        const int nFactory = (int) Presets::factory().size();
+        if (id >= 1 && id <= nFactory) Presets::applyFactory(audioProcessor, id - 1);
+        else if (id > 1000 && id - 1001 < userPresetFiles.size()) Presets::loadUser(audioProcessor, userPresetFiles[id - 1001]);
+    };
+    addAndMakeVisible(presetBox);
+    prevPresetButton.setButtonText("<"); nextPresetButton.setButtonText(">"); savePresetButton.setButtonText("SAVE");
+    prevPresetButton.setTooltip("Previous preset."); nextPresetButton.setTooltip("Next preset.");
+    savePresetButton.setTooltip("Save the current settings (including both seeds) as a preset.");
+    prevPresetButton.onClick = [this] { stepPreset(-1); };
+    nextPresetButton.onClick = [this] { stepPreset(1); };
+    savePresetButton.onClick = [this] { promptSavePreset(); };
+    for (auto* b : {&prevPresetButton, &nextPresetButton, &savePresetButton}) addAndMakeVisible(*b);
+    refreshPresetList();
+    {
+        const juce::String remembered = audioProcessor.apvts.state.getProperty("presetName").toString();
+        if (remembered.isNotEmpty())
+            for (int i = 0; i < presetBox.getNumItems(); ++i)
+                if (presetBox.getItemText(i) == remembered) { presetBox.setSelectedItemIndex(i, juce::dontSendNotification); break; }
+    }
+
+    names.prepare(44100.0);
+    refreshDisplayPattern();
+
+    setResizable(true, true);
+    setResizeLimits(kBaseWidth * 3 / 4, kBaseHeight * 3 / 4, kBaseWidth * 2, kBaseHeight * 2);
+    getConstrainer()->setFixedAspectRatio((double) kBaseWidth / kBaseHeight);
+    setSize(kBaseWidth, kBaseHeight);
+    startTimerHz(30);
+}
+
+ScatterAudioProcessorEditor::~ScatterAudioProcessorEditor() {
+    stopTimer();
+    setLookAndFeel(nullptr);
+}
+
+void ScatterAudioProcessorEditor::rollParam(const char* id) {
+    if (auto* prm = audioProcessor.apvts.getParameter(id)) {
+        prm->beginChangeGesture();
+        prm->setValueNotifyingHost(juce::Random::getSystemRandom().nextFloat());
+        prm->endChangeGesture();
+    }
+}
+
+void ScatterAudioProcessorEditor::addKnob(Knob& k, const juce::String& id, const juce::String& title, const juce::String& tip, juce::Colour accent) {
+    k.slider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
+    k.slider.setRotaryParameters(juce::MathConstants<float>::pi * 1.2f, juce::MathConstants<float>::pi * 2.8f, true);
+    k.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 64, 16);
+    k.slider.setColour(juce::Slider::rotarySliderFillColourId, accent);
+    k.slider.setTooltip(tip);
+    k.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(audioProcessor.apvts, id, k.slider);
+    addAndMakeVisible(k.slider);
+    k.label.setText(title, juce::dontSendNotification);
+    k.label.setJustificationType(juce::Justification::centred);
+    k.label.setColour(juce::Label::textColourId, accent.interpolatedWith(juce::Colours::white, 0.35f));
+    k.label.setTooltip(tip);
+    addAndMakeVisible(k.label);
+}
+
+void ScatterAudioProcessorEditor::addChoice(Choice& c, const juce::String& id, const juce::StringArray& items, const juce::String& tip, juce::Colour accent) {
+    c.box.addItemList(items, 1);
+    c.box.setTooltip(tip);
+    c.box.setColour(juce::ComboBox::outlineColourId, accent);
+    c.attachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(audioProcessor.apvts, id, c.box);
+    addAndMakeVisible(c.box);
+}
+
+void ScatterAudioProcessorEditor::addToggle(Toggle& t, const juce::String& id, const juce::String& title, const juce::String& tip, juce::Colour accent) {
+    t.button.setButtonText(title);
+    t.button.setTooltip(tip);
+    t.button.setColour(juce::ToggleButton::tickColourId, accent);
+    t.attachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(audioProcessor.apvts, id, t.button);
+    addAndMakeVisible(t.button);
+}
+
+//==============================================================================
+void ScatterAudioProcessorEditor::refreshPresetList(const juce::String& selectName) {
+    presetBox.clear(juce::dontSendNotification);
+    int id = 1;
+    for (const auto& p : Presets::factory()) presetBox.addItem(p.name, id++);
+    userPresetFiles = Presets::userPresetFiles();
+    if (userPresetFiles.size() > 0) {
+        presetBox.addSeparator();
+        presetBox.addSectionHeading("USER");
+        int uid = 1001;
+        for (const auto& f : userPresetFiles) {
+            presetBox.addItem(f.getFileNameWithoutExtension(), uid);
+            if (selectName.isNotEmpty() && f.getFileNameWithoutExtension() == juce::File::createLegalFileName(selectName))
+                presetBox.setSelectedId(uid, juce::dontSendNotification);
+            ++uid;
+        }
+    }
+}
+
+void ScatterAudioProcessorEditor::stepPreset(int delta) {
+    const int count = presetBox.getNumItems();
+    if (count == 0) return;
+    int index = presetBox.getSelectedItemIndex();
+    for (int n = 0; n < count; ++n) {
+        index = (index + delta + count) % count;
+        if (presetBox.getItemId(index) != 0) { presetBox.setSelectedItemIndex(index, juce::sendNotificationSync); return; }
+    }
+}
+
+void ScatterAudioProcessorEditor::promptSavePreset() {
+    auto* w = new juce::AlertWindow("Save preset", "Name this loop:", juce::MessageBoxIconType::NoIcon, this);
+    w->addTextEditor("name", "My Loop");
+    w->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    w->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    w->enterModalState(true, juce::ModalCallbackFunction::create([this, w](int result) {
+        if (result == 1) {
+            const auto name = w->getTextEditorContents("name").trim();
+            if (name.isNotEmpty() && Presets::saveUser(audioProcessor, name)) {
+                audioProcessor.apvts.state.setProperty("presetName", name, nullptr);
+                refreshPresetList(name);
+            }
+        }
+    }), true);
+}
+
+//==============================================================================
+void ScatterAudioProcessorEditor::refreshDisplayPattern() {
+    using namespace scatter;
+    const uint32_t seed = audioProcessor.effectivePatternSeed();
+    const uint32_t kitSeed = (uint32_t) param("kit_seed");
+    const float d = param("density"), c = param("chaos"), m = param("mutate");
+    const int bars = ScatterAudioProcessor::barsFromChoice((int) param("bars"));
+    const long long loop = audioProcessor.running.load() ? audioProcessor.currentLoop.load() : 0;
+
+    if (kitSeed != shownKitSeed) {
+        generateKit(displayKit, kitSeed);
+        shownKitSeed = kitSeed;
+        for (int i = 0; i < kLanes; ++i) laneName[i].setText(DrumLibrary::nameOf(displayKit.sound[i]), juce::dontSendNotification);
+    }
+    if (seed != shownSeed || d != shownDensity || c != shownChaos || m != shownMutate || bars != shownBars || loop != shownLoop) {
+        generatePattern(*displayPattern, seed, d, c, bars);
+        if (m > 0.f && loop > 0) mutatePattern(*displayPattern, mixSeed(seed, (uint32_t) loop), m);
+        shownSeed = seed; shownDensity = d; shownChaos = c; shownMutate = m; shownBars = bars; shownLoop = loop;
+    }
+}
+
+void ScatterAudioProcessorEditor::timerCallback() {
+    refreshDisplayPattern();
+    for (int i = 0; i < scatter::kLanes; ++i) {
+        const uint32_t h = audioProcessor.laneHits[i].load();
+        if (h != lastHits[i]) { lastHits[i] = h; flash[i] = 1.0f; }
+        flash[i] *= 0.82f;
+    }
+    repaint(gridArea);
+}
+
+//==============================================================================
+void ScatterAudioProcessorEditor::paint(juce::Graphics& g) {
+    uiScale = (float) getWidth() / (float) kBaseWidth;
+    const float s = uiScale;
+    g.fillAll(LAF::background);
+
+    // Title: a colour per letter, taken from the lane palette.
+    {
+        const juce::String title = "SCATTER LOOP";
+        g.setFont(LAF::monoFont(26.0f * s, true));
+        juce::GlyphArrangement ga;
+        float x = 22.0f * s;
+        const float y = 14.0f * s, h = 36.0f * s;
+        int ci = 0;
+        for (int i = 0; i < title.length(); ++i) {
+            const juce::String ch = title.substring(i, i + 1);
+            ga.clear();
+            ga.addLineOfText(g.getCurrentFont(), ch, 0.0f, 0.0f);
+            const float w = ga.getBoundingBox(0, -1, true).getWidth();
+            if (ch != " ") {
+                const auto c = LAF::laneColour(ci++);
+                g.setColour(c.withAlpha(0.28f));
+                g.drawText(ch, juce::Rectangle<float>(x + 1.5f, y + 1.5f, w + 8.0f, h), juce::Justification::centredLeft, false);
+                g.setColour(c);
+                g.drawText(ch, juce::Rectangle<float>(x, y, w + 8.0f, h), juce::Justification::centredLeft, false);
+            }
+            x += (ch == " ") ? 14.0f * s : w + 1.0f * s;
+        }
+    }
+
+    {
+        juce::Graphics::ScopedSaveState ss(g);
+        g.addTransform(juce::AffineTransform::scale(uiScale));
+        drawGrid(g, juce::Rectangle<int>(14, kHeaderHeight + 4, kBaseWidth - 28, kGridHeight));
+    }
+
+    // Lane strip panels
+    const float ch = 8.0f * s;
+    for (int i = 0; i < scatter::kLanes; ++i) {
+        const auto c = LAF::laneColour(i);
+        const float colW = (float) (kBaseWidth - 28) / (float) scatter::kLanes;
+        juce::Rectangle<float> r((14.0f + (float) i * colW + 3.0f) * s,
+                                 (float) (kHeaderHeight + 4 + kGridHeight + kControlsHeight + 12) * s,
+                                 (colW - 6.0f) * s, (float) (kBaseHeight - (kHeaderHeight + kGridHeight + kControlsHeight + 12) - 12) * s);
+        juce::Path p;
+        p.startNewSubPath(r.getX() + ch, r.getY()); p.lineTo(r.getRight(), r.getY());
+        p.lineTo(r.getRight(), r.getBottom() - ch); p.lineTo(r.getRight() - ch, r.getBottom());
+        p.lineTo(r.getX(), r.getBottom()); p.lineTo(r.getX(), r.getY() + ch); p.closeSubPath();
+        g.setColour(LAF::panel);
+        g.fillPath(p);
+        g.setColour(c.withAlpha(0.10f + 0.35f * flash[i]));
+        g.strokePath(p, juce::PathStrokeType(4.0f * s));
+        g.setColour(c.withAlpha(0.7f));
+        g.strokePath(p, juce::PathStrokeType(1.0f));
+    }
+}
+
+void ScatterAudioProcessorEditor::drawGrid(juce::Graphics& g, juce::Rectangle<int> area) {
+    const auto f = area.toFloat();
+    g.setColour(juce::Colour(0xff08080d));
+    g.fillRect(f);
+    g.setColour(juce::Colours::white.withAlpha(0.08f));
+    g.drawRect(f, 1.0f);
+
+    const float labelW = 112.0f, pad = 8.0f;
+    const float left = f.getX() + labelW, right = f.getRight() - pad;
+    const float top = f.getY() + 24.0f, bottom = f.getBottom() - 8.0f;
+    const float rowH = (bottom - top) / (float) scatter::kLanes;
+    const float L = displayPattern->loopBeats;
+    auto xFor = [&](float beat) { return left + (right - left) * beat / L; };
+
+    // beat and bar lines
+    for (int b = 0; b <= (int) L; ++b) {
+        const bool bar = b % 4 == 0;
+        g.setColour(juce::Colours::white.withAlpha(bar ? 0.22f : 0.07f));
+        g.drawVerticalLine((int) xFor((float) b), top, bottom);
+        if (bar && b < (int) L) {
+            g.setFont(LAF::monoFont(9.0f, true));
+            g.setColour(LAF::dimText);
+            g.drawText(juce::String(b / 4 + 1), (int) xFor((float) b) + 3, (int) f.getY() + 6, 24, 12, juce::Justification::left, false);
+        }
+    }
+
+    for (int lane = 0; lane < scatter::kLanes; ++lane) {
+        const auto c = LAF::laneColour(lane);
+        const float y0 = top + rowH * (float) lane;
+        const bool muted = param((juce::String("lane") + juce::String(lane + 1) + "_mute").toRawUTF8()) > 0.5f;
+
+        g.setColour(c.withAlpha(0.05f + 0.20f * flash[lane]));
+        g.fillRect(left, y0 + 1.0f, right - left, rowH - 2.0f);
+        g.setColour(juce::Colours::white.withAlpha(0.05f));
+        g.drawHorizontalLine((int) (y0 + rowH), left, right);
+
+        g.setFont(LAF::monoFont(10.0f, true));
+        g.setColour(c.withAlpha(muted ? 0.35f : 1.0f));
+        g.drawText(juce::String(lane + 1) + "  " + laneName[lane].getText(), (int) f.getX() + 8, (int) y0, (int) labelW - 8, (int) rowH, juce::Justification::centredLeft, false);
+
+        if (!displayPattern->active[lane] && displayPattern->count[lane] == 0) continue;
+        for (int i = 0; i < displayPattern->count[lane]; ++i) {
+            const auto& h = displayPattern->hits[lane][i];
+            const float x = xFor(h.beat);
+            const float height = (rowH - 6.0f) * (0.28f + 0.72f * h.velocity);
+            const float yMid = y0 + rowH * 0.5f - (h.pitch / 12.0f) * (rowH * 0.28f);   // pitched hits ride higher or lower
+            juce::Rectangle<float> r(x - 1.6f, yMid - height * 0.5f, 3.2f, height);
+            const float alpha = muted ? 0.25f : 0.95f;
+            if (h.reverse) {                                             // reversed hits: hollow, with a swell wedge
+                g.setColour(c.withAlpha(alpha));
+                g.drawRect(r.expanded(0.5f), 1.2f);
+                juce::Path wedge;
+                wedge.addTriangle(x - 7.0f, yMid, x - 1.0f, yMid - height * 0.3f, x - 1.0f, yMid + height * 0.3f);
+                g.fillPath(wedge);
+            } else {
+                g.setColour(c.withAlpha(alpha * 0.30f));
+                g.fillRect(r.expanded(2.0f, 1.0f));
+                g.setColour(c.withAlpha(alpha));
+                g.fillRect(r);
+            }
+        }
+    }
+
+    // playhead
+    if (audioProcessor.running.load()) {
+        const float x = xFor(audioProcessor.playheadBeat.load());
+        g.setColour(juce::Colours::white.withAlpha(0.22f));
+        g.fillRect(x - 3.0f, top - 4.0f, 6.0f, bottom - top + 4.0f);
+        g.setColour(juce::Colours::white);
+        g.fillRect(x - 0.75f, top - 4.0f, 1.5f, bottom - top + 4.0f);
+    }
+
+    g.setFont(LAF::monoFont(9.5f, true));
+    g.setColour(LAF::dimText);
+    juce::String info = juce::String(displayPattern->totalHits()) + " HITS   LOOP " + juce::String(shownLoop + 1);
+    if (shownMutate > 0.f) info += "   EVOLVING";
+    g.drawText(info, f.toNearestInt().removeFromRight(300).withTrimmedRight(10).withHeight(20), juce::Justification::centredRight, false);
+}
+
+void ScatterAudioProcessorEditor::resized() {
+    uiScale = (float) getWidth() / (float) kBaseWidth;
+    const float s = uiScale;
+    auto area = getLocalBounds();
+
+    // ---- header: presets on the right; sync / length / play / midi seed / tempo after the title
+    auto header = area.removeFromTop((int) (kHeaderHeight * s));
+    const int padY = (int) (20 * s);
+    savePresetButton.setBounds(header.removeFromRight((int) (72 * s)).reduced((int) (3 * s), padY));
+    nextPresetButton.setBounds(header.removeFromRight((int) (32 * s)).reduced((int) (2 * s), padY));
+    presetBox.setBounds(header.removeFromRight((int) (210 * s)).reduced((int) (2 * s), padY));
+    prevPresetButton.setBounds(header.removeFromRight((int) (32 * s)).reduced((int) (2 * s), padY));
+
+    int x = (int) (300 * s);
+    syncBox.box.setBounds(x, padY, (int) (112 * s), (int) (28 * s));              x += (int) (122 * s);
+    barsBox.box.setBounds(x, padY, (int) (96 * s), (int) (28 * s));               x += (int) (110 * s);
+    playToggle.button.setBounds(x, padY, (int) (86 * s), (int) (28 * s));         x += (int) (96 * s);
+    midiSeedToggle.button.setBounds(x, padY, (int) (118 * s), (int) (28 * s));    x += (int) (128 * s);
+    tempoKnob.label.setBounds(x, (int) (4 * s), (int) (110 * s), (int) (14 * s));
+    tempoKnob.slider.setBounds(x, (int) (16 * s), (int) (110 * s), (int) (52 * s));
+    tempoKnob.slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, (int) (62 * s), (int) (16 * s));
+
+    gridArea = juce::Rectangle<int>((int) (14 * s), (int) ((kHeaderHeight + 4) * s), (int) ((kBaseWidth - 28) * s), (int) (kGridHeight * s));
+    area.removeFromTop((int) ((kGridHeight + 8) * s));
+
+    // ---- generator row
+    auto controls = area.removeFromTop((int) (kControlsHeight * s)).reduced((int) (14 * s), 0);
+    auto rollCol = controls.removeFromLeft((int) (300 * s));
+    const int rh = (int) (30 * s), rgap = (int) (6 * s);
+    auto rowTop = rollCol.removeFromTop(rh + 4);
+    rollAll.setBounds(rowTop.removeFromLeft((int) (92 * s)).reduced(2));
+    rollBeats.setBounds(rowTop.removeFromLeft((int) (100 * s)).reduced(2));
+    rollSounds.setBounds(rowTop.reduced(2));
+    rollCol.removeFromTop(rgap);
+    auto seedRow = rollCol.removeFromTop((int) (28 * s));
+    beatSeed.setBounds(seedRow.removeFromLeft((int) (150 * s)).reduced(2));
+    soundSeed.setBounds(seedRow.reduced(2));
+    // (seed captions are drawn by the tooltip text; the two boxes sit under their buttons)
+
+    const int numKnobs = 6;
+    const int cellW = controls.getWidth() / numKnobs;
+    Knob* knobs[numKnobs] = { &density, &chaos, &mutate, &swing, &reverb, &master };
+    for (int i = 0; i < numKnobs; ++i) {
+        auto cell = controls.removeFromLeft(cellW);
+        knobs[i]->label.setBounds(cell.removeFromTop((int) (16 * s)));
+        knobs[i]->label.setFont(LAF::monoFont(11.0f * s, true));
+        knobs[i]->slider.setBounds(cell);
+        knobs[i]->slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, juce::jmin(cellW - 4, (int) (72 * s)), (int) (16 * s));
+    }
+
+    // ---- lane strips
+    area.removeFromTop((int) (12 * s));
+    auto strips = area.reduced((int) (14 * s), (int) (12 * s));
+    const int colW = strips.getWidth() / scatter::kLanes;
+    for (int i = 0; i < scatter::kLanes; ++i) {
+        auto col = strips.removeFromLeft(colW).reduced((int) (8 * s), (int) (6 * s));
+        laneName[i].setBounds(col.removeFromTop((int) (16 * s)));
+        laneName[i].setFont(LAF::monoFont(10.0f * s, true));
+        laneMute[i].button.setBounds(col.removeFromBottom((int) (22 * s)));
+        laneVol[i].label.setBounds(col.removeFromTop((int) (14 * s)));
+        laneVol[i].label.setFont(LAF::monoFont(9.5f * s, true));
+        laneVol[i].slider.setBounds(col);
+        laneVol[i].slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, juce::jmin(colW - 8, (int) (62 * s)), (int) (16 * s));
+    }
+}

@@ -183,6 +183,7 @@ void ScatterAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
 
         if (b0 >= 0.0) {
             playheadBeat.store((float) std::fmod(b0, L));
+            currentLoop.store((long long) std::floor(b0 / L));
             const long long k0 = (long long) std::floor(b0 / L), k1 = (long long) std::floor((b1 - 1.0e-9) / L);
             for (long long k = k0; k <= k1; ++k) {
                 const Pattern& pat = patternForLoop(k, mutate, key.seed);

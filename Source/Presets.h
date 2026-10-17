@@ -87,7 +87,7 @@ namespace Presets
     inline juce::File userDirectory()
     {
         return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                   .getChildFile ("Scatter").getChildFile ("Presets");
+                   .getChildFile ("Scatter Loop").getChildFile ("Presets");
     }
 
     inline juce::Array<juce::File> userPresetFiles()

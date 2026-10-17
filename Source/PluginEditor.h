@@ -1,10 +1,91 @@
 #pragma once
-#include <juce_gui_basics/juce_gui_basics.h>
-#include "PluginProcessor.h"
 
-// Temporary stub: replaced by the real editor.
-class ScatterAudioProcessorEditor : public juce::AudioProcessorEditor {
+#include <juce_audio_utils/juce_audio_utils.h>
+#include <juce_gui_basics/juce_gui_basics.h>
+#include <memory>
+#include "PluginProcessor.h"
+#include "ScatterLookAndFeel.h"
+
+/**
+ * Scatter Loop editor: a live grid of the generated loop (one coloured row per
+ * lane, with a playhead and hit flashes), Roll buttons, generator knobs and
+ * eight lane strips.
+ */
+class ScatterAudioProcessorEditor : public juce::AudioProcessorEditor,
+                                    private juce::Timer
+{
 public:
-    explicit ScatterAudioProcessorEditor(ScatterAudioProcessor& p) : AudioProcessorEditor(&p) { setSize(400, 200); }
-    void paint(juce::Graphics& g) override { g.fillAll(juce::Colours::black); g.setColour(juce::Colours::white); g.drawText("Scatter", getLocalBounds(), juce::Justification::centred); }
+    explicit ScatterAudioProcessorEditor(ScatterAudioProcessor&);
+    ~ScatterAudioProcessorEditor() override;
+
+    void paint(juce::Graphics&) override;
+    void resized() override;
+
+private:
+    struct Knob {
+        juce::Slider slider;
+        juce::Label label;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
+    };
+    struct Choice {
+        juce::ComboBox box;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> attachment;
+    };
+    struct Toggle {
+        juce::ToggleButton button;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attachment;
+    };
+
+    void timerCallback() override;
+    void drawGrid(juce::Graphics& g, juce::Rectangle<int> area);
+    void refreshDisplayPattern();
+    void rollParam(const char* id);
+
+    void addKnob(Knob&, const juce::String& id, const juce::String& title, const juce::String& tip, juce::Colour accent);
+    void addChoice(Choice&, const juce::String& id, const juce::StringArray& items, const juce::String& tip, juce::Colour accent);
+    void addToggle(Toggle&, const juce::String& id, const juce::String& title, const juce::String& tip, juce::Colour accent);
+
+    void refreshPresetList(const juce::String& selectName = {});
+    void stepPreset(int delta);
+    void promptSavePreset();
+    float param(const char* id) const { return audioProcessor.apvts.getRawParameterValue(id)->load(); }
+
+    ScatterAudioProcessor& audioProcessor;
+    ScatterLookAndFeel lookAndFeel;
+    juce::TooltipWindow tooltipWindow { this, 350 };
+
+    // Header
+    Choice syncBox, barsBox;
+    Toggle playToggle, midiSeedToggle;
+    Knob tempoKnob;
+    // Generator
+    juce::TextButton rollBeats, rollSounds, rollAll;
+    juce::Slider beatSeed, soundSeed;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> beatSeedAtt, soundSeedAtt;
+    Knob density, chaos, mutate, swing, reverb, master;
+    // Lanes
+    Knob laneVol[scatter::kLanes];
+    Toggle laneMute[scatter::kLanes];
+
+    juce::ComboBox presetBox;
+    juce::TextButton prevPresetButton, nextPresetButton, savePresetButton;
+    juce::Array<juce::File> userPresetFiles;
+
+    // What the grid shows: the same kit and loop the audio thread is playing, regenerated here
+    // (generation is deterministic) so no data is shared between threads.
+    std::unique_ptr<scatter::Pattern> displayPattern = std::make_unique<scatter::Pattern>();
+    scatter::Kit displayKit;
+    uint32_t shownSeed = 0xFFFFFFFFu, shownKitSeed = 0xFFFFFFFFu;
+    float shownDensity = -1, shownChaos = -1, shownMutate = -1;
+    int shownBars = 0;
+    long long shownLoop = -1;
+    uint32_t lastHits[scatter::kLanes] {};
+    float flash[scatter::kLanes] {};
+    DrumLibrary names;   // only used for sound names
+
+    juce::Rectangle<int> gridArea;
+    juce::Label laneName[scatter::kLanes];
+    float uiScale = 1.0f;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ScatterAudioProcessorEditor)
 };

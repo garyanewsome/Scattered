@@ -70,7 +70,16 @@ inline void generateKit(Kit& kit, uint32_t seed) {
         const int variant = (int) (r.nextUnit() * (float) DL::variantsPerFamily) % DL::variantsPerFamily;
         kit.sound[lane] = DL::indexOf(family, variant);
     }
-    if (kit.sound[1] == kit.sound[0]) kit.sound[1] = (kit.sound[1] + 1) % DL::numSounds;
+    // No two lanes may play the same sound: nudge a duplicate to the next variant of its family.
+    for (int lane = 1; lane < kLanes; ++lane) {
+        for (int guard = 0; guard < DL::variantsPerFamily; ++guard) {
+            bool clash = false;
+            for (int other = 0; other < lane; ++other) clash = clash || kit.sound[other] == kit.sound[lane];
+            if (!clash) break;
+            const int fam = DL::familyOf(kit.sound[lane]);
+            kit.sound[lane] = DL::indexOf(fam, DL::variantOf(kit.sound[lane]) + 1);
+        }
+    }
 }
 
 //==============================================================================

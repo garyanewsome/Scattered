@@ -181,6 +181,14 @@ int main(int argc, char** argv) {
         }
         check(rolesOk, "lane 3 is always a snare-type sound and the two low lanes never match");
 
+        bool allDistinct = true;
+        for (uint32_t seed = 0; seed < 300; ++seed) {
+            Kit k; generateKit(k, seed);
+            std::set<int> seen(k.sound, k.sound + kLanes);
+            allDistinct &= (int) seen.size() == kLanes;
+        }
+        check(allDistinct, "across 300 kits, no two lanes ever play the same sound");
+
         auto* a = new Pattern; auto* b = new Pattern; auto* c = new Pattern;
         generatePattern(*a, 1234, 0.6f, 0.5f, 2); generatePattern(*b, 1234, 0.6f, 0.5f, 2); generatePattern(*c, 1235, 0.6f, 0.5f, 2);
         check(samePattern(*a, *b), "same seed and settings give an identical loop");

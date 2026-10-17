@@ -142,7 +142,8 @@ cp "$TPL/resources/README-FIRST.txt" "$STAGE/READ ME FIRST.txt"
 
 # --- disk image --------------------------------------------------------
 mkdir -p "$OUT"
-DMG="$OUT/$PRODUCT-$VERSION-macOS.dmg"
+# GitHub turns spaces in release asset names into dots, so use dashes in the file name.
+DMG="$OUT/${PRODUCT// /-}-$VERSION-macOS.dmg"
 rm -f "$DMG"
 hdiutil create -quiet -volname "$PRODUCT $VERSION" -srcfolder "$STAGE" -format UDZO -ov "$DMG"
 

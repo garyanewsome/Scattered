@@ -67,9 +67,9 @@ jobs:
         run: |
           set -e
           for f in \
-            "build/Scatter_artefacts/Release/VST3/Scatter.vst3/Contents/MacOS/Scatter" \
-            "build/Scatter_artefacts/Release/AU/Scatter.component/Contents/MacOS/Scatter" \
-            "build/Scatter_artefacts/Release/Standalone/Scatter.app/Contents/MacOS/Scatter"; do
+            "build/Scatter_artefacts/Release/VST3/Scatter Loop.vst3/Contents/MacOS/Scatter Loop" \
+            "build/Scatter_artefacts/Release/AU/Scatter Loop.component/Contents/MacOS/Scatter Loop" \
+            "build/Scatter_artefacts/Release/Standalone/Scatter Loop.app/Contents/MacOS/Scatter Loop"; do
             echo "== $f =="
             lipo -info "$f" | grep -q "x86_64 arm64" || { echo "not universal: $f"; exit 1; }
           done
