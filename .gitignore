@@ -1,0 +1,20 @@
+# CMake Build Outputs
+/build/
+
+# macOS System Files
+.DS_Store
+
+# IDE and Project Files
+/.vscode/
+/.idea/
+*.suo
+*.user
+*.userosscache
+*.sln
+*.vcxproj
+*.filters
+
+# Local CMake build dirs and installer output
+cmake-build*/
+dist/
+demos/
