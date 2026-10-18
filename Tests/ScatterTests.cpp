@@ -1,3 +1,4 @@
+#include <deque>
 // Headless tests for Scatter. Build and run:
 //   cmake --build cmake-build --target ScatterTests
 //   cmake-build/ScatterTests_artefacts/Release/ScatterTests
@@ -400,6 +401,47 @@ int main(int argc, char** argv) {
         ScatterAudioProcessor other; other.setPlayConfigDetails(0, 2, sr, 512); other.prepareToPlay(sr, 512);
         other.setStateInformation(blob.getData(), (int) blob.getSize());
         check(other.apvts.state.getProperty("presetName").toString() == proc.getProgramName(3), "the chosen preset's name survives saving and restoring state");
+    }
+
+    {
+        std::cout << "[8b] Choosing your own sounds\n";
+        auto brightness = [](const Audio& a) {
+            double d = 0, e = 1e-12;
+            for (size_t i = 1; i < a.l.size(); ++i) { const double x = a.l[i] - a.l[i - 1]; d += x * x; e += (double) a.l[i] * a.l[i]; }
+            return std::sqrt(d / e);
+        };
+        const int kick = DrumLibrary::indexOf(DrumLibrary::Kick, 2) + 1, hat = DrumLibrary::indexOf(DrumLibrary::HatClosed, 5) + 1;
+        Params allKick = { {"density", 0.8f}, {"reverb", 0.0f} }, allHat = allKick;
+        for (int i = 1; i <= 8; ++i) {
+            static std::deque<std::string> names;                       // keep the id strings alive
+            names.push_back("lane" + std::to_string(i) + "_sound");
+            allKick.push_back({ names.back().c_str(), (float) kick });
+            allHat.push_back({ names.back().c_str(), (float) hat });
+        }
+        const double kb = brightness(run(512, 96000, allKick)), hb = brightness(run(512, 96000, allHat)), ab = brightness(run(512, 96000, { {"density", 0.8f}, {"reverb", 0.0f} }));
+        check(kb < 0.3 && hb > 0.8, "forcing every lane to a kick sounds dark (" + juce::String(kb, 2) + "), to a hat sounds bright (" + juce::String(hb, 2) + ")");
+        check(ab > kb * 1.5 && ab < hb, "AUTO (a mixed kit, " + juce::String(ab, 2) + ") sits between all-kick and all-hat");
+
+        ScatterAudioProcessor proc; proc.setPlayConfigDetails(0, 2, sr, 512); proc.prepareToPlay(sr, 512);
+        setParam(proc, "lane3_sound", 40.0f);
+        const int manualBefore = proc.effectiveSound(2), autoBefore = proc.effectiveSound(0);
+        setParam(proc, "kit_seed", 31415.0f);
+        check(manualBefore == 39 && proc.effectiveSound(2) == 39 && proc.laneIsManual(2), "a lane you picked stays put when the sound seed changes");
+        bool someAutoMoved = false;
+        for (int s = 0; s < 20; ++s) { setParam(proc, "kit_seed", (float) (s * 37)); someAutoMoved |= proc.effectiveSound(0) != autoBefore; }
+        check(someAutoMoved, "lanes left on AUTO still follow the sound seed");
+
+        // Auditioning: works with the transport stopped and even on a muted lane.
+        ScatterAudioProcessor ap; FakeHost stopped; stopped.playing = false; ap.setPlayHead(&stopped);
+        ap.setPlayConfigDetails(0, 2, sr, 512); ap.prepareToPlay(sr, 512);
+        for (int i = 1; i <= 8; ++i) setParam(ap, ("lane" + std::to_string(i) + "_mute").c_str(), 1.0f);
+        juce::AudioBuffer<float> buf(2, 512); juce::MidiBuffer mm;
+        ap.auditionRequest.store(DrumLibrary::indexOf(DrumLibrary::Snare, 1));
+        ap.processBlock(buf, mm);
+        float pk = 0; for (int i = 0; i < 512; ++i) pk = std::max(pk, std::abs(buf.getSample(0, i)));
+        check(pk > 0.05f, "auditioning a sound plays it while stopped and muted (peak " + juce::String(pk, 2) + ")");
+        ap.processBlock(buf, mm); ap.processBlock(buf, mm);
+        check(ap.auditionRequest.load() == -1, "an audition plays once, not repeatedly");
     }
 
     {

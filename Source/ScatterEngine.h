@@ -53,7 +53,8 @@ public:
         return n;
     }
 
-    // Adds into out. laneGain: per-lane level (0 = muted).
+    // Adds into out. laneGain has kLanes + 1 entries: one level per lane, plus a final unity slot
+    // (lane == kLanes) used for auditioning a sound regardless of mutes.
     void render(float* left, float* right, int numSamples, const float* laneGain) {
         std::sort(triggers, triggers + numTriggers, [](const Trigger& a, const Trigger& b) { return a.offset < b.offset; });
         int next = 0;
@@ -120,7 +121,7 @@ private:
         slot->step = t.reverse ? -rate : rate;
         slot->pos = t.reverse ? (double) (slot->length - 2) : 0.0;
         const float ang = (clampf(t.pan, -1.f, 1.f) + 1.0f) * 0.78539816f;     // pi/4
-        const float g = 0.4f * clampf(t.velocity, 0.f, 1.f) * laneGain[std::max(0, std::min(t.lane, kLanes - 1))];
+        const float g = 0.4f * clampf(t.velocity, 0.f, 1.f) * laneGain[std::max(0, std::min(t.lane, kLanes))];
         slot->gainL = std::cos(ang) * 1.41421356f * g;
         slot->gainR = std::sin(ang) * 1.41421356f * g;
         slot->choke = group;

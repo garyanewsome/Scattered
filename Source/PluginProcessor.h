@@ -39,6 +39,12 @@ public:
     // The seed currently in force (MIDI keys can override the parameter).
     uint32_t effectivePatternSeed() const;
 
+    // The library sound a lane really plays: the lane's own pick if it has one, otherwise the kit's.
+    int effectiveSound(int lane) const;
+    bool laneIsManual(int lane) const { return pLaneSound[lane]->load() > 0.5f; }
+    // Set from the editor to hear a sound once (works while stopped and through mutes).
+    std::atomic<int> auditionRequest { -1 };
+
     // Read by the editor for display. Each is a plain atomic, written by the audio thread.
     std::atomic<float> playheadBeat { 0.0f };
     std::atomic<bool> running { false };
@@ -62,6 +68,7 @@ private:
     std::atomic<float>* pMaster = nullptr;  std::atomic<float>* pReverb = nullptr;
     std::atomic<float>* pLaneVol[scatter::kLanes] {};
     std::atomic<float>* pLaneMute[scatter::kLanes] {};
+    std::atomic<float>* pLaneSound[scatter::kLanes] {};
 
     DrumLibrary library;
     scatter::ScatterEngine engine;
@@ -69,7 +76,7 @@ private:
     double currentSampleRate = 44100.0;
 
     // Generated material, rebuilt only when the controlling parameters change.
-    scatter::Kit kit;
+    scatter::Kit kit;                       // audio thread only
     scatter::Pattern basePattern, variantPattern;
     uint32_t keyKit = 0xFFFFFFFFu;
     struct PatternKey { uint32_t seed = 0xFFFFFFFFu; float density = -1.f, chaos = -1.f; int bars = 0;

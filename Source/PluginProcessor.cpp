@@ -35,6 +35,7 @@ ScatterAudioProcessor::ScatterAudioProcessor()
     for (int i = 0; i < kLanes; ++i) {
         pLaneVol[i] = apvts.getRawParameterValue("lane" + juce::String(i + 1) + "_vol");
         pLaneMute[i] = apvts.getRawParameterValue("lane" + juce::String(i + 1) + "_mute");
+        pLaneSound[i] = apvts.getRawParameterValue("lane" + juce::String(i + 1) + "_sound");
     }
     for (auto& h : laneHits) h.store(0);
 }
@@ -65,6 +66,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout ScatterAudioProcessor::creat
         const juce::String n = juce::String(i + 1);
         p.push_back(std::make_unique<F>(juce::ParameterID("lane" + n + "_vol", 1), "Lane " + n + " Level", 0.0f, 1.0f, 0.8f));
         p.push_back(std::make_unique<C>(juce::ParameterID("lane" + n + "_mute", 1), "Lane " + n + " Mute", juce::StringArray("On", "Muted"), 0));
+        // 0 = Auto (follow the sound seed); 1..128 = one specific library sound.
+        p.push_back(std::make_unique<I>(juce::ParameterID("lane" + n + "_sound", 1), "Lane " + n + " Sound", 0, DrumLibrary::numSounds, 0));
     }
     return { p.begin(), p.end() };
 }
@@ -111,6 +114,16 @@ uint32_t ScatterAudioProcessor::effectivePatternSeed() const
     const int k = midiSeedValue.load();
     if (pMidiSeed->load() > 0.5f && k >= 0) return (uint32_t) k * 7919u + 13u;
     return (uint32_t) pPatternSeed->load();
+}
+
+int ScatterAudioProcessor::effectiveSound(int lane) const
+{
+    lane = std::max(0, std::min(lane, kLanes - 1));
+    const int manual = (int) pLaneSound[lane]->load();
+    if (manual > 0) return std::min(manual, DrumLibrary::numSounds) - 1;
+    Kit k;                                                       // the kit is a pure function of the seed
+    generateKit(k, (uint32_t) pKitSeed->load());
+    return k.sound[lane];
 }
 
 const Pattern& ScatterAudioProcessor::patternForLoop(long long loop, float mutate, uint32_t seed)
@@ -166,11 +179,22 @@ void ScatterAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
         variantLoop = -1;
     }
 
-    float laneGain[kLanes];
-    for (int i = 0; i < kLanes; ++i)
+    float laneGain[kLanes + 1];
+    int laneSound[kLanes];
+    for (int i = 0; i < kLanes; ++i) {
         laneGain[i] = pLaneMute[i]->load() > 0.5f ? 0.0f : pLaneVol[i]->load();
+        const int manual = (int) pLaneSound[i]->load();
+        laneSound[i] = manual > 0 ? std::min(manual, DrumLibrary::numSounds) - 1 : kit.sound[i];
+    }
+    laneGain[kLanes] = 1.0f;
 
     engine.clearTriggers();
+    const int audition = auditionRequest.exchange(-1);
+    if (audition >= 0 && audition < DrumLibrary::numSounds) {
+        ScatterEngine::Trigger t;
+        t.offset = 0; t.lane = kLanes; t.sound = audition; t.velocity = 1.0f;
+        engine.schedule(t);
+    }
     running.store(isRunning);
 
     if (isRunning) {
@@ -203,7 +227,7 @@ void ScatterAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
                         if (pos < b0 || pos >= b1) continue;
                         ScatterEngine::Trigger t;
                         t.offset = juce::jlimit(0, n - 1, (int) std::floor((pos - b0) / bps));
-                        t.lane = lane; t.sound = kit.sound[lane];
+                        t.lane = lane; t.sound = laneSound[lane];
                         t.velocity = h.velocity; t.pitch = h.pitch; t.pan = h.pan; t.reverse = h.reverse;
                         if (engine.schedule(t)) laneHits[lane].fetch_add(1);
                     }

@@ -84,7 +84,10 @@ private:
     DrumLibrary names;   // only used for sound names
 
     juce::Rectangle<int> gridArea;
-    juce::Label laneName[scatter::kLanes];
+    juce::TextButton laneName[scatter::kLanes];   // shows the sound; click to pick another
+    int shownSound[scatter::kLanes] {};
+    void showSoundMenu(int lane);
+    void updateLaneNames();
     float uiScale = 1.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ScatterAudioProcessorEditor)

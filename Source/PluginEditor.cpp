@@ -84,9 +84,11 @@ ScatterAudioProcessorEditor::ScatterAudioProcessorEditor(ScatterAudioProcessor& 
         addKnob(laneVol[i], "lane" + n + "_vol", "LEVEL", "Level of lane " + n + ".", colour);
         laneVol[i].slider.textFromValueFunction = pct; laneVol[i].slider.valueFromTextFunction = pctFrom;
         addToggle(laneMute[i], "lane" + n + "_mute", "MUTE", "Silences lane " + n + " without losing its place in the loop.", colour);
-        laneName[i].setJustificationType(juce::Justification::centred);
-        laneName[i].setColour(juce::Label::textColourId, colour);
-        laneName[i].setTooltip("The drum sound playing in lane " + n + ". Roll sounds to change it.");
+        laneName[i].setColour(juce::TextButton::textColourOffId, colour);
+        laneName[i].setTooltip("The drum sound in lane " + n + ". Click to choose any of the 128 sounds yourself "
+                               "(it plays so you can audition). A lane you choose is locked: Roll Sounds leaves it alone. "
+                               "Pick AUTO to hand it back to the sound seed.");
+        laneName[i].onClick = [this, i] { showSoundMenu(i); };
         addAndMakeVisible(laneName[i]);
     }
     for (auto* k : {&tempoKnob, &density, &chaos, &mutate, &swing, &reverb, &master}) k->slider.updateText();
@@ -231,13 +233,54 @@ void ScatterAudioProcessorEditor::refreshDisplayPattern() {
     if (kitSeed != shownKitSeed) {
         generateKit(displayKit, kitSeed);
         shownKitSeed = kitSeed;
-        for (int i = 0; i < kLanes; ++i) laneName[i].setText(DrumLibrary::nameOf(displayKit.sound[i]), juce::dontSendNotification);
+        updateLaneNames();
+    } else {
+        for (int i = 0; i < kLanes; ++i)
+            if (audioProcessor.effectiveSound(i) != shownSound[i] || audioProcessor.laneIsManual(i) != (laneName[i].getButtonText().startsWith("*"))) {
+                updateLaneNames();
+                break;
+            }
     }
     if (seed != shownSeed || d != shownDensity || c != shownChaos || m != shownMutate || bars != shownBars || loop != shownLoop) {
         generatePattern(*displayPattern, seed, d, c, bars);
         if (m > 0.f && loop > 0) mutatePattern(*displayPattern, mixSeed(seed, (uint32_t) loop), m);
         shownSeed = seed; shownDensity = d; shownChaos = c; shownMutate = m; shownBars = bars; shownLoop = loop;
     }
+}
+
+void ScatterAudioProcessorEditor::updateLaneNames() {
+    for (int i = 0; i < scatter::kLanes; ++i) {
+        shownSound[i] = audioProcessor.effectiveSound(i);
+        laneName[i].setButtonText(juce::String(audioProcessor.laneIsManual(i) ? "* " : "") + DrumLibrary::nameOf(shownSound[i]));
+    }
+}
+
+void ScatterAudioProcessorEditor::showSoundMenu(int lane) {
+    const int current = audioProcessor.effectiveSound(lane);
+    const bool manual = audioProcessor.laneIsManual(lane);
+    juce::PopupMenu menu;
+    menu.addItem(1, "AUTO  (follow the sound seed)", true, !manual);
+    menu.addSeparator();
+    for (int fam = 0; fam < DrumLibrary::NumFamilies; ++fam) {
+        juce::PopupMenu sub;
+        for (int v = 0; v < DrumLibrary::variantsPerFamily; ++v) {
+            const int idx = DrumLibrary::indexOf(fam, v);
+            sub.addItem(100 + idx, DrumLibrary::nameOf(idx), true, manual && idx == current);
+        }
+        menu.addSubMenu(DrumLibrary::familyName(fam), sub);
+    }
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&laneName[lane]), [this, lane](int result) {
+        if (result == 0) return;
+        const juce::String id = "lane" + juce::String(lane + 1) + "_sound";
+        if (auto* prm = audioProcessor.apvts.getParameter(id)) {
+            const int value = result == 1 ? 0 : (result - 100) + 1;
+            prm->beginChangeGesture();
+            prm->setValueNotifyingHost(prm->convertTo0to1((float) value));
+            prm->endChangeGesture();
+        }
+        audioProcessor.auditionRequest.store(result == 1 ? audioProcessor.effectiveSound(lane) : result - 100);   // hear it
+        updateLaneNames();
+    });
 }
 
 void ScatterAudioProcessorEditor::timerCallback() {
@@ -345,7 +388,7 @@ void ScatterAudioProcessorEditor::drawGrid(juce::Graphics& g, juce::Rectangle<in
 
         g.setFont(LAF::monoFont(10.0f, true));
         g.setColour(c.withAlpha(muted ? 0.35f : 1.0f));
-        g.drawText(juce::String(lane + 1) + "  " + laneName[lane].getText(), (int) f.getX() + 8, (int) y0, (int) labelW - 8, (int) rowH, juce::Justification::centredLeft, false);
+        g.drawText(juce::String(lane + 1) + "  " + laneName[lane].getButtonText(), (int) f.getX() + 8, (int) y0, (int) labelW - 8, (int) rowH, juce::Justification::centredLeft, false);
 
         if (!displayPattern->active[lane] && displayPattern->count[lane] == 0) continue;
         for (int i = 0; i < displayPattern->count[lane]; ++i) {
@@ -442,8 +485,7 @@ void ScatterAudioProcessorEditor::resized() {
     const int colW = strips.getWidth() / scatter::kLanes;
     for (int i = 0; i < scatter::kLanes; ++i) {
         auto col = strips.removeFromLeft(colW).reduced((int) (8 * s), (int) (6 * s));
-        laneName[i].setBounds(col.removeFromTop((int) (16 * s)));
-        laneName[i].setFont(LAF::monoFont(10.0f * s, true));
+        laneName[i].setBounds(col.removeFromTop((int) (22 * s)));
         laneMute[i].button.setBounds(col.removeFromBottom((int) (22 * s)));
         laneVol[i].label.setBounds(col.removeFromTop((int) (14 * s)));
         laneVol[i].label.setFont(LAF::monoFont(9.5f * s, true));
