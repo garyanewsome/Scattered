@@ -23,6 +23,11 @@ jobs:
       - name: Build
         run: cmake --build build --config Release -j"$(sysctl -n hw.ncpu)"
 
+      - name: Run tests
+        run: |
+          cmake --build build --config Release --target ScatteredTests -j"$(sysctl -n hw.ncpu)"
+          build/ScatteredTests_artefacts/Release/ScatteredTests
+
   release:
     name: Build & publish release artifacts
     needs: test
@@ -83,7 +88,7 @@ jobs:
         # Double-click installer + uninstaller for non-technical users.
         # Unsigned unless Developer ID secrets are added (see installer/).
         env:
-          DESCRIPTION: a random drum and percussion loop machine
+          DESCRIPTION: a random drum loop machine and MIDI rhythm destroyer
         run: ./installer/build_installer.sh build/Scattered_artefacts/Release
 
       - name: Create release

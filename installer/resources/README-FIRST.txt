@@ -29,8 +29,8 @@ PASSWORD
 
 REMOVE
   Double-click "Uninstall @PRODUCT@" and follow the prompts.
-  Your saved presets are kept in ~/Library/Application Support/@PRODUCT@ and
-  can be deleted by hand if you want them gone too.
+  Your saved presets are kept in ~/Library/@PRODUCT@/Presets and can be
+  deleted by hand if you want them gone too.
 
 REQUIREMENTS
   macOS 14 (Sonoma) or newer. Works on Intel and Apple Silicon Macs.

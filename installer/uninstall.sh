@@ -34,5 +34,5 @@ if [ -z "$PREFIX" ]; then
   /usr/bin/killall -9 AudioComponentRegistrar >/dev/null 2>&1 || true
 fi
 
-echo "done ($removed items removed). Saved presets in Application Support were kept."
+echo "done ($removed items removed). Saved presets in ~/Library/@PRODUCT@ were kept."
 exit 0
