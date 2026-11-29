@@ -12,6 +12,7 @@
  * eight lane strips.
  */
 class ScatterAudioProcessorEditor : public juce::AudioProcessorEditor,
+                                    public juce::FileDragAndDropTarget,
                                     private juce::Timer
 {
 public:
@@ -20,6 +21,11 @@ public:
 
     void paint(juce::Graphics&) override;
     void resized() override;
+
+    bool isInterestedInFileDrag(const juce::StringArray& files) override;
+    void filesDropped(const juce::StringArray& files, int x, int y) override;
+    // Loads a .mid as Destroy mode's source and switches to that mode (button, drop and snapshot tool).
+    void loadMidi(const juce::File& file);
 
 private:
     struct Knob {
@@ -66,6 +72,22 @@ private:
     // Lanes
     Knob laneVol[scatter::kLanes];
     Toggle laneMute[scatter::kLanes];
+
+    // Destroy mode
+    Choice modeBox, spanBox, gridBox;
+    Toggle midiOutToggle;
+    Knob drop;
+    juce::Label spanLabel, gridLabel, fileLabel;
+    juce::TextButton loadMidiButton, clearMidiButton;
+    std::unique_ptr<juce::FileChooser> chooser;
+    std::vector<ScatterAudioProcessor::PlayedHit> liveTrail;     // live hits still on the grid
+    std::shared_ptr<const MidiSource> shownFile;
+    juce::String midiError;
+    float lastTrailBeat = 0.0f;
+    bool shownDestroy = false;
+    void updateModeControls();
+    void refreshDestroyDisplay();
+    void chooseMidiFile();
 
     juce::ComboBox presetBox;
     juce::TextButton prevPresetButton, nextPresetButton, savePresetButton;

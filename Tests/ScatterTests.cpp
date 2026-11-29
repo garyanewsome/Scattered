@@ -3,7 +3,7 @@
 //   cmake --build cmake-build --target ScatterTests
 //   cmake-build/ScatterTests_artefacts/Release/ScatterTests
 //   ... ScatterTests --render outdir     writes each factory preset to a WAV so you can listen
-//   ... ScatterTests --snapshot out.png  renders the editor offscreen
+//   ... ScatterTests --snapshot out.png [file.mid]  renders the editor offscreen (with a file: Destroy mode)
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -248,6 +248,116 @@ void testDestroyLive() {
     }
 }
 
+// A drum file: `bars` bars of eighths starting after `lead` empty beats.
+juce::File writeDrumFile(const juce::String& name, int bars, double lead = 0.0, int num = 4) {
+    juce::MidiMessageSequence seq;
+    seq.addEvent(juce::MidiMessage::timeSignatureMetaEvent(num, 4), 0.0);
+    static const int pitches[8] = { 36, 42, 38, 42, 36, 46, 38, 42 };
+    for (int i = 0; i < bars * num * 2; ++i) {
+        const double tick = (lead + i * 0.5) * 480.0;
+        auto on = juce::MidiMessage::noteOn(10, pitches[i % 8], 0.9f); on.setTimeStamp(tick); seq.addEvent(on);
+        auto off = juce::MidiMessage::noteOff(10, pitches[i % 8]); off.setTimeStamp(tick + 60.0); seq.addEvent(off);
+    }
+    seq.updateMatchedPairs();
+    juce::MidiFile file; file.setTicksPerQuarterNote(480); file.addTrack(seq);
+    auto path = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile(name);
+    path.deleteFile();
+    juce::FileOutputStream out(path);
+    file.writeTo(out);
+    return path;
+}
+
+void testDestroyFile() {
+    std::cout << "[12] Destroy mode: a .mid file as the source\n";
+    const auto two = writeDrumFile("scatter-test-2bar.mid", 2);
+    juce::String error;
+    {
+        auto s = MidiSource::load(two, error);
+        check(s != nullptr && s->notes.size() == 16 && s->loopBeats == 8.0, "a two-bar file loads as 16 notes in an 8-beat loop");
+        auto late = MidiSource::load(writeDrumFile("scatter-test-late.mid", 1, 8.0), error);
+        check(late != nullptr && late->loopBeats == 4.0 && late->notes.front().beat == 0.0, "empty bars before the first note are skipped");
+        auto pickup = MidiSource::load(writeDrumFile("scatter-test-pickup.mid", 1, 1.5), error);
+        check(pickup != nullptr && pickup->notes.front().beat == 1.5 && pickup->loopBeats == 8.0, "a part-bar rest at the start is kept");
+        auto waltz = MidiSource::load(writeDrumFile("scatter-test-3-4.mid", 2, 0.0, 3), error);
+        check(waltz != nullptr && waltz->loopBeats == 6.0, "bar length follows the time signature");
+        auto junk = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("scatter-test-junk.mid");
+        junk.replaceWithText("not midi");
+        check(MidiSource::load(junk, error) == nullptr && error.isNotEmpty(), "a bad file is refused with a message");
+    }
+    const int total = 192000 * 3;
+    auto load = [&](int block, const Params& params) {
+        auto p = destroyProc(block, params);
+        juce::String err; p->loadMidiSource(two, err);
+        return p;
+    };
+    auto p = load(512, {}); DestroyRun a; feed(*p, a, {}, 512, total);
+    check(peak(a.audio) > 0.1f && a.ons() > 0, "the file plays and is destroyed (" + juce::String(a.ons()) + " notes in three loops)");
+    {
+        std::vector<int> second, third;
+        for (int t : a.onTimes()) {
+            if (t >= 192000 - 2 && t < 384000 - 2) second.push_back(t - 192000);
+            else if (t >= 384000 - 2 && t < 576000 - 2) third.push_back(t - 384000);
+        }
+        check(!second.empty() && second == third, "mutate 0: the loops repeat exactly");
+
+        Pattern preview; p->buildDestroyPreview(preview, 1);
+        std::vector<int> shown;
+        for (int l = 0; l < kLanes; ++l)
+            for (int i = 0; i < preview.count[l]; ++i) shown.push_back(juce::roundToInt(preview.hits[l][i].beat * 24000.0f));
+        std::sort(shown.begin(), shown.end());
+        check(shown == second, "the grid preview matches what is actually played");
+    }
+    {
+        auto q = load(64, {}); DestroyRun b; feed(*q, b, {}, 64, total);
+        const auto x = a.onTimes(), y = b.onTimes();
+        bool same = x.size() == y.size();
+        for (size_t i = 0; same && i < x.size(); ++i) same = std::abs(x[i] - y[i]) <= 1;
+        check(same, "64 and 512 samples per block give the same timing");
+
+        auto all = load(512, { {"drop", 0.0f}, {"chop_span", 0.0f}, {"chop_grid", 0.0f} }); DestroyRun c; feed(*all, c, {}, 512, 192000 * 2 - 512);
+        check(c.ons() == 32, "drop 0 with a one-cell span plays every file note once per loop (" + juce::String(c.ons()) + " of 32)");
+
+        auto live = load(512, { {"drop", 0.0f}, {"play", 0.0f} }); DestroyRun d; feed(*live, d, {}, 512, 48000);
+        check(d.out.empty() && peak(d.audio) == 0.0f, "transport stopped: the file is silent");
+        feed(*live, d, { { 0, 38 } }, 512, 48000);
+        check(d.ons() > 0, "live playing still works alongside a loaded file");
+
+        auto stop = load(256, { {"drop", 0.0f}, {"chop_span", 2.0f} }); DestroyRun e; feed(*stop, e, {}, 256, 512);
+        setParam(*stop, "play", 0.0f);
+        const int before = e.ons();
+        feed(*stop, e, {}, 256, 96000);
+        check(e.ons() == before && e.paired(), "stopping cancels the file's waiting re-triggers and closes its notes");
+
+        auto swap = load(256, { {"drop", 0.0f} }); DestroyRun f; feed(*swap, f, {}, 256, 512);
+        swap->clearMidiSource();
+        const int had = f.ons();
+        feed(*swap, f, {}, 256, 96000);
+        check(f.ons() == had && f.paired() && swap->midiSource() == nullptr, "clearing the file stops it cleanly");
+    }
+    {
+        FakeHost host; host.ppq = 8.0 * 5;
+        auto h = load(512, { {"drop", 0.0f}, {"chop_span", 0.0f}, {"chop_grid", 0.0f}, {"sync", 0.0f} });
+        h->setPlayHead(&host);
+        juce::AudioBuffer<float> buf(2, 512); juce::MidiBuffer midi; h->processBlock(buf, midi);
+        int first = -1; for (auto meta : midi) if (first < 0 && meta.getMessage().isNoteOn()) first = meta.samplePosition;
+        check(first == 0, "host sync: starting on a loop boundary plays the downbeat at once");
+    }
+    {
+        juce::MemoryBlock blob; p->getStateInformation(blob);
+        auto other = destroyProc(512, {});
+        other->setStateInformation(blob.getData(), (int) blob.getSize());
+        const auto s = other->midiSource();
+        check(s != nullptr && s->notes.size() == 16 && s->loopBeats == 8.0 && s->name == two.getFileName(),
+              "the file is saved with the project and comes back");
+        DestroyRun b; setParam(*other, "midi_out", 1.0f); feed(*other, b, {}, 512, total);
+        check(b.onTimes() == a.onTimes(), "a restored project plays identically, even with the original file gone");
+
+        ScatterAudioProcessor empty; juce::MemoryBlock none; empty.getStateInformation(none);
+        other->setStateInformation(none.getData(), (int) none.getSize());
+        check(other->midiSource() == nullptr, "restoring a project without a file removes the file");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -280,8 +390,11 @@ int main(int argc, char** argv) {
         ScatterAudioProcessor proc;
         proc.setPlayConfigDetails(0, 2, sr, 512);
         proc.prepareToPlay(sr, 512);
-        if (argc >= 4) proc.setCurrentProgram(juce::String(argv[3]).getIntValue());
+        const bool withFile = argc >= 4 && juce::String(argv[3]).endsWithIgnoreCase(".mid");
+        if (argc >= 4 && !withFile) proc.setCurrentProgram(juce::String(argv[3]).getIntValue());
         std::unique_ptr<juce::AudioProcessorEditor> ed(proc.createEditor());
+        if (withFile)
+            static_cast<ScatterAudioProcessorEditor*>(ed.get())->loadMidi(juce::File::getCurrentWorkingDirectory().getChildFile(juce::String(argv[3])));
         ed->setVisible(true);
         auto img = ed->createComponentSnapshot(ed->getLocalBounds(), true, 1.0f);
         juce::File out(argv[2]); out.deleteFile();
@@ -621,6 +734,7 @@ int main(int argc, char** argv) {
     }
 
     testDestroyLive();
+    testDestroyFile();
 
     std::cout << (failures == 0 ? "\nALL PASSED\n" : "\nFAILURES: " + std::to_string(failures) + "\n");
     return failures == 0 ? 0 : 1;

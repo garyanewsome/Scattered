@@ -7,6 +7,7 @@
 #include "PatternGenerator.h"
 #include "ScatterEngine.h"
 #include "Destroy.h"
+#include "MidiSource.h"
 
 class ScatterAudioProcessor : public juce::AudioProcessor {
 public:
@@ -54,10 +55,16 @@ public:
 
     // Destroy mode. The hits actually played are handed to the editor through a small
     // single-producer, single-consumer queue so the grid can draw them.
-    struct PlayedHit { float beat; float velocity; int lane; };
+    struct PlayedHit { float beat; float velocity; int lane; bool fromFile; };
     int readPlayedHits(PlayedHit* dest, int maxHits);
     std::atomic<float> destroyBeat { 0.0f };       // position in the loop, running or not
     std::atomic<float> destroyLoopBeats { 8.0f };
+    // A .mid file as the source rhythm (message thread). Live playing still works alongside it.
+    bool loadMidiSource(const juce::File& file, juce::String& error);
+    void clearMidiSource();
+    std::shared_ptr<const MidiSource> midiSource() const;
+    // What loop number `loop` of the loaded file will play, for the editor's grid.
+    void buildDestroyPreview(scatter::Pattern& out, long long loop) const;
     bool destroyMode() const { return pMode->load() > 0.5f; }
     static int gridFromChoice(int index) { static const int g[3] = { 2, 4, 8 }; return g[index < 0 ? 0 : (index > 2 ? 2 : index)]; }
     static float spanFromChoice(int index) { static const float s[3] = { 0.5f, 1.0f, 2.0f }; return s[index < 0 ? 0 : (index > 2 ? 2 : index)]; }
@@ -95,7 +102,12 @@ private:
         float span = 1.0f, drop = 0.3f, mutate = 0.0f;
         uint32_t seed = 0;
     };
-    void processDestroy(juce::MidiBuffer& midi, const Block& block, bool running, const float* laneGain, const int* laneSound);
+    Block blockSettings() const;                    // the chop controls; timing is filled in by processBlock
+    static scatter::destroy::Chop chopAt(const Block& block, double songBeat, float duration, int note);
+    void publishSource(std::shared_ptr<const MidiSource> next);
+    void playFileNotes(const Block& block, const MidiSource& source);
+    void processDestroy(juce::MidiBuffer& midi, const Block& block, bool running, const MidiSource* source,
+                        const float* laneGain, const int* laneSound);
     void destroyHit(const Block& block, double songBeat, double clockAt, float duration, int note, int channel, float velocity, bool fromFile);
     void releaseNotes(int sampleOffset);            // note-offs for everything still sounding on MIDI out
     void resetDestroy();
@@ -107,6 +119,15 @@ private:
     double destroyClock = 0.0;                      // advances every block, never jumps
     double idleBeat = 0.0;                          // song position while the transport is stopped
     bool wasDestroying = false, wasMidiOut = false;
+
+    // The audio thread only ever try-locks sourceLock, and nothing but a file swap takes it otherwise,
+    // so the editor (which reads latestSource) can never make a block skip its file notes.
+    juce::SpinLock sourceLock;
+    std::shared_ptr<const MidiSource> source;       // audio thread's, under sourceLock
+    mutable juce::CriticalSection latestLock;
+    std::shared_ptr<const MidiSource> latestSource; // everyone else's, under latestLock
+    std::atomic<int> sourceVersion { 0 };
+    int seenSourceVersion = 0;
 
     juce::AbstractFifo playedFifo { 512 };
     PlayedHit playedHits[512] {};

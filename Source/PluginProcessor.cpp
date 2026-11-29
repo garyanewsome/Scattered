@@ -214,16 +214,15 @@ void ScatterAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
 
     midiOut.clear();
     if (destroying) {
-        Block block;
+        // If the message thread is swapping files right now, this block simply has no file notes.
+        const juce::SpinLock::ScopedTryLockType lock(sourceLock);
+        const MidiSource* file = lock.isLocked() ? source.get() : nullptr;
+
+        Block block = blockSettings();
         block.numSamples = n;
         block.bps = bps;
         block.clock = destroyClock;
-        block.loopBeats = (double) key.bars * 4.0;
-        block.grid = gridFromChoice((int) pGrid->load());
-        block.span = spanFromChoice((int) pSpan->load());
-        block.drop = pDrop->load();
-        block.mutate = pMutate->load();
-        block.seed = (uint32_t) pPatternSeed->load();
+        if (file != nullptr) block.loopBeats = file->loopBeats;
         if (isRunning) {
             if (!follow && !wasRunning) freeBeat = 0.0;
             block.songBeat = follow ? ppq : freeBeat;
@@ -233,7 +232,7 @@ void ScatterAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
             block.songBeat = idleBeat;
             idleBeat += bps * n;
         }
-        processDestroy(midi, block, isRunning, laneGain, laneSound);
+        processDestroy(midi, block, isRunning, file, laneGain, laneSound);
         destroyClock += bps * n;
     } else if (wasDestroying) {
         releaseNotes(0);                                          // leaving the mode: nothing may hang
@@ -327,17 +326,109 @@ void ScatterAudioProcessor::releaseNotes(int sampleOffset)
     notesOn = 0;
 }
 
-void ScatterAudioProcessor::destroyHit(const Block& b, double songBeat, double clockAt, float duration,
-                                       int note, int channel, float velocity, bool fromFile)
+ScatterAudioProcessor::Block ScatterAudioProcessor::blockSettings() const
+{
+    Block b;
+    b.loopBeats = 4.0 * barsFromChoice((int) pBars->load());
+    b.grid = gridFromChoice((int) pGrid->load());
+    b.span = spanFromChoice((int) pSpan->load());
+    b.drop = pDrop->load();
+    b.mutate = pMutate->load();
+    b.seed = (uint32_t) pPatternSeed->load();
+    return b;
+}
+
+scatter::destroy::Chop ScatterAudioProcessor::chopAt(const Block& b, double songBeat, float duration, int note)
 {
     // Which cell of the loop the hit belongs to; rounding absorbs the looseness of live playing.
     const long long cellsPerLoop = std::max(1LL, (long long) std::llround(b.loopBeats * b.grid));
     const long long cell = (long long) std::llround(songBeat * b.grid);
     const long long inLoop = ((cell % cellsPerLoop) + cellsPerLoop) % cellsPerLoop;
     const long long loop = (cell - inLoop) / cellsPerLoop;
+    return scatter::destroy::chop(std::max(duration, b.span), b.grid, b.drop,
+                                  scatter::destroy::hitSeed(b.seed, inLoop, note, loop, b.mutate));
+}
 
-    const auto chopped = scatter::destroy::chop(std::max(duration, b.span), b.grid, b.drop,
-                                                scatter::destroy::hitSeed(b.seed, inLoop, note, loop, b.mutate));
+void ScatterAudioProcessor::playFileNotes(const Block& b, const MidiSource& file)
+{
+    const double b0 = b.songBeat, b1 = b0 + b.bps * b.numSamples, L = file.loopBeats;
+    const double nudge = 1.0e-4 * b.bps;      // as in Loop mode: a note on a block edge lands on one side only
+    const auto first = (long long) std::floor((b0 - nudge) / L), last = (long long) std::floor((b1 - nudge) / L);
+    for (long long k = std::max(0LL, first); k <= last; ++k) {
+        const double from = b0 - nudge - (double) k * L;
+        auto it = std::lower_bound(file.notes.begin(), file.notes.end(), from,
+                                   [](const MidiSource::Note& n, double beat) { return n.beat < beat; });
+        for (; it != file.notes.end(); ++it) {
+            const double at = (double) k * L + it->beat;
+            if (at + nudge >= b1) break;
+            if (at + nudge < b0) continue;
+            destroyHit(b, at, b.clock + (at - b0), it->duration, it->note, it->channel, it->velocity, true);
+        }
+    }
+}
+
+bool ScatterAudioProcessor::loadMidiSource(const juce::File& file, juce::String& error)
+{
+    auto loaded = MidiSource::load(file, error);
+    if (loaded == nullptr) return false;
+    apvts.state.removeChild(apvts.state.getChildWithName(MidiSource::treeType()), nullptr);
+    apvts.state.appendChild(loaded->toTree(), nullptr);
+    publishSource(std::move(loaded));
+    return true;
+}
+
+void ScatterAudioProcessor::clearMidiSource()
+{
+    apvts.state.removeChild(apvts.state.getChildWithName(MidiSource::treeType()), nullptr);
+    publishSource(nullptr);
+}
+
+void ScatterAudioProcessor::publishSource(std::shared_ptr<const MidiSource> next)
+{
+    const juce::ScopedLock readers(latestLock);
+    latestSource = next;
+    {
+        const juce::SpinLock::ScopedLockType lock(sourceLock);
+        source.swap(next);
+        ++sourceVersion;
+    }
+    // `next` now holds the old file and frees it here, outside the spin lock and off the audio thread.
+}
+
+std::shared_ptr<const MidiSource> ScatterAudioProcessor::midiSource() const
+{
+    const juce::ScopedLock readers(latestLock);
+    return latestSource;
+}
+
+void ScatterAudioProcessor::buildDestroyPreview(scatter::Pattern& out, long long loop) const
+{
+    out.clear();
+    const auto file = midiSource();
+    if (file == nullptr) return;
+    Block b = blockSettings();
+    b.loopBeats = file->loopBeats;
+    out.loopBeats = (float) b.loopBeats;
+    // The loop before is included because its last hits can re-trigger over this one's start.
+    for (long long k = std::max(0LL, loop - 1); k <= loop; ++k)
+        for (const auto& n : file->notes) {
+            const double at = (double) k * b.loopBeats + n.beat;
+            const auto chopped = chopAt(b, at, n.duration, n.note);
+            for (int i = 0; i < chopped.count; ++i) {
+                const double beat = at + chopped.segments[i].start - (double) loop * b.loopBeats;
+                if (beat < 0.0 || beat >= b.loopBeats) continue;
+                const int lane = scatter::destroy::laneForNote(n.note);
+                scatter::Hit h;
+                h.beat = (float) beat; h.velocity = n.velocity;
+                if (out.add(lane, h)) out.active[lane] = true;
+            }
+        }
+}
+
+void ScatterAudioProcessor::destroyHit(const Block& b, double songBeat, double clockAt, float duration,
+                                       int note, int channel, float velocity, bool fromFile)
+{
+    const auto chopped = chopAt(b, songBeat, duration, note);
     for (int i = 0; i < chopped.count; ++i) {
         scatter::destroy::Pending p;
         p.due = clockAt + (double) chopped.segments[i].start;
@@ -347,10 +438,13 @@ void ScatterAudioProcessor::destroyHit(const Block& b, double songBeat, double c
     }
 }
 
-void ScatterAudioProcessor::processDestroy(juce::MidiBuffer& midi, const Block& b, bool isRunning,
+void ScatterAudioProcessor::processDestroy(juce::MidiBuffer& midi, const Block& b, bool isRunning, const MidiSource* file,
                                            const float* laneGain, const int* laneSound)
 {
-    juce::ignoreUnused(isRunning);
+    // A stopped transport or a different file cancels the file's waiting re-triggers; live ones play out.
+    const int version = sourceVersion.load();
+    if (!isRunning || version != seenSourceVersion) pending.removeFileItems();
+    seenSourceVersion = version;
     const bool sendMidi = pMidiOut->load() > 0.5f;
     if (!sendMidi && wasMidiOut) releaseNotes(0);
     wasMidiOut = sendMidi;
@@ -369,6 +463,8 @@ void ScatterAudioProcessor::processDestroy(juce::MidiBuffer& midi, const Block& 
                    m.getNoteNumber(), m.getChannel(), m.getFloatVelocity(), false);
     }
 
+    if (isRunning && file != nullptr) playFileNotes(b, *file);
+
     // ---- everything that falls due in this block
     const double end = b.clock + b.bps * b.numSamples;
     scatter::destroy::Pending p;
@@ -385,7 +481,7 @@ void ScatterAudioProcessor::processDestroy(juce::MidiBuffer& midi, const Block& 
             const auto scope = playedFifo.write(1);               // dropped if the editor is not reading
             if (scope.blockSize1 > 0) {
                 const double at = std::fmod(b.songBeat + (p.due - b.clock), b.loopBeats);
-                playedHits[scope.startIndex1] = { (float) (at < 0.0 ? at + b.loopBeats : at), p.velocity, lane };
+                playedHits[scope.startIndex1] = { (float) (at < 0.0 ? at + b.loopBeats : at), p.velocity, lane, p.fromFile };
             }
         }
 
@@ -439,7 +535,10 @@ void ScatterAudioProcessor::setStateInformation(const void* data, int sizeInByte
 {
     std::unique_ptr<juce::XmlElement> xml(getXmlFromBinary(data, sizeInBytes));
     if (xml != nullptr && xml->hasTagName(apvts.state.getType()))
+    {
         apvts.replaceState(juce::ValueTree::fromXml(*xml));
+        publishSource(MidiSource::fromTree(apvts.state.getChildWithName(MidiSource::treeType())));
+    }
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new ScatterAudioProcessor(); }

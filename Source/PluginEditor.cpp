@@ -77,6 +77,35 @@ ScatterAudioProcessorEditor::ScatterAudioProcessorEditor(ScatterAudioProcessor& 
     addKnob(master, "master", "MASTER", "Overall level in decibels.", white);
     master.slider.textFromValueFunction = [](double v) { return juce::String(v, 1) + " dB"; };
 
+    // ---- destroy mode
+    addChoice(modeBox, "mode", juce::StringArray("LOOP", "DESTROY"),
+              "LOOP makes its own random loops. DESTROY chops and drops a rhythm you play in, or a .mid file, "
+              "and plays it on this kit.", white);
+    addChoice(spanBox, "chop_span", juce::StringArray("1/8", "1/4", "1/2"),
+              "Chop span: how much time each incoming hit gets to be broken into re-triggers.", LAF::laneColour(7));
+    addChoice(gridBox, "chop_grid", juce::StringArray("1/8", "1/16", "1/32"),
+              "Chop grid: the note value the re-triggers snap to. A span no longer than the grid cannot split.", LAF::laneColour(7));
+    addToggle(midiOutToggle, "midi_out", "MIDI OUT", "Also sends the destroyed rhythm out as MIDI, to drive another drum instrument.", white);
+    addKnob(drop, "drop", "DROP", "The chance that each hit, or each piece of a chopped hit, is silenced.", LAF::laneColour(0));
+    drop.slider.textFromValueFunction = pct; drop.slider.valueFromTextFunction = pctFrom;
+    for (auto* pair : {&spanLabel, &gridLabel, &fileLabel}) addChildComponent(*pair);
+    spanLabel.setText("SPAN", juce::dontSendNotification);
+    gridLabel.setText("GRID", juce::dontSendNotification);
+    for (auto* l : {&spanLabel, &gridLabel}) {
+        l->setJustificationType(juce::Justification::centred);
+        l->setColour(juce::Label::textColourId, LAF::laneColour(7).interpolatedWith(juce::Colours::white, 0.35f));
+    }
+    fileLabel.setColour(juce::Label::textColourId, LAF::dimText);
+    loadMidiButton.setButtonText("LOAD .MID");
+    loadMidiButton.setTooltip("Use a MIDI file as the rhythm to destroy. You can also drop one on the window. "
+                              "It loops at the host or plugin tempo and is saved with your project.");
+    clearMidiButton.setButtonText("X");
+    clearMidiButton.setTooltip("Remove the MIDI file and go back to live playing only.");
+    loadMidiButton.onClick = [this] { chooseMidiFile(); };
+    clearMidiButton.onClick = [this] { audioProcessor.clearMidiSource(); midiError.clear(); refreshDisplayPattern(); updateModeControls(); };
+    addChildComponent(loadMidiButton);
+    addChildComponent(clearMidiButton);
+
     // ---- lanes
     for (int i = 0; i < scatter::kLanes; ++i) {
         const auto colour = LAF::laneColour(i);
@@ -91,7 +120,7 @@ ScatterAudioProcessorEditor::ScatterAudioProcessorEditor(ScatterAudioProcessor& 
         laneName[i].onClick = [this, i] { showSoundMenu(i); };
         addAndMakeVisible(laneName[i]);
     }
-    for (auto* k : {&tempoKnob, &density, &chaos, &mutate, &swing, &reverb, &master}) k->slider.updateText();
+    for (auto* k : {&tempoKnob, &density, &chaos, &mutate, &swing, &reverb, &master, &drop}) k->slider.updateText();
     beatSeed.updateText(); soundSeed.updateText();
     for (auto& k : laneVol) k.slider.updateText();
 
@@ -129,6 +158,7 @@ ScatterAudioProcessorEditor::ScatterAudioProcessorEditor(ScatterAudioProcessor& 
     setResizeLimits(kBaseWidth * 3 / 4, kBaseHeight * 3 / 4, kBaseWidth * 2, kBaseHeight * 2);
     getConstrainer()->setFixedAspectRatio((double) kBaseWidth / kBaseHeight);
     setSize(kBaseWidth, kBaseHeight);
+    updateModeControls();
     startTimerHz(30);
 }
 
@@ -222,8 +252,98 @@ void ScatterAudioProcessorEditor::promptSavePreset() {
 }
 
 //==============================================================================
+bool ScatterAudioProcessorEditor::isInterestedInFileDrag(const juce::StringArray& files) {
+    return files.size() == 1 && (files[0].endsWithIgnoreCase(".mid") || files[0].endsWithIgnoreCase(".midi"));
+}
+
+void ScatterAudioProcessorEditor::filesDropped(const juce::StringArray& files, int, int) {
+    if (isInterestedInFileDrag(files)) loadMidi(juce::File(files[0]));
+}
+
+void ScatterAudioProcessorEditor::chooseMidiFile() {
+    chooser = std::make_unique<juce::FileChooser>("Choose a MIDI file", juce::File(), "*.mid;*.midi");
+    chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                         [this](const juce::FileChooser& fc) {
+                             const auto file = fc.getResult();
+                             if (file != juce::File()) loadMidi(file);
+                         });
+}
+
+void ScatterAudioProcessorEditor::loadMidi(const juce::File& file) {
+    juce::String error;
+    if (audioProcessor.loadMidiSource(file, error)) {
+        midiError.clear();
+        if (auto* prm = audioProcessor.apvts.getParameter("mode")) {
+            prm->beginChangeGesture();
+            prm->setValueNotifyingHost(1.0f);
+            prm->endChangeGesture();
+        }
+    } else {
+        midiError = error;
+    }
+    refreshDisplayPattern();
+    updateModeControls();
+    repaint();
+}
+
+void ScatterAudioProcessorEditor::updateModeControls() {
+    const bool destroy = audioProcessor.destroyMode();
+    shownDestroy = destroy;
+    const auto file = audioProcessor.midiSource();
+    for (auto* c : std::initializer_list<juce::Component*> { &density.slider, &density.label, &chaos.slider, &chaos.label })
+        c->setVisible(!destroy);
+    for (auto* c : std::initializer_list<juce::Component*> { &drop.slider, &drop.label, &spanBox.box, &spanLabel, &gridBox.box,
+                                                            &gridLabel, &midiOutToggle.button, &loadMidiButton, &fileLabel })
+        c->setVisible(destroy);
+    clearMidiButton.setVisible(destroy && file != nullptr);
+    swing.slider.setEnabled(!destroy);
+    swing.label.setEnabled(!destroy);
+    swing.slider.setAlpha(destroy ? 0.3f : 1.0f);
+    midiSeedToggle.button.setEnabled(!destroy);
+    barsBox.box.setEnabled(!(destroy && file != nullptr));      // a loaded file sets the loop length
+    fileLabel.setText(midiError.isNotEmpty() ? midiError : file != nullptr ? file->name : juce::String("Live MIDI (no file)"),
+                      juce::dontSendNotification);
+}
+
+void ScatterAudioProcessorEditor::refreshDestroyDisplay() {
+    using namespace scatter;
+    const auto file = audioProcessor.midiSource();
+    const float L = file != nullptr ? (float) file->loopBeats
+                                    : 4.0f * (float) ScatterAudioProcessor::barsFromChoice((int) param("bars"));
+    const long long loop = audioProcessor.running.load() ? std::max(0LL, audioProcessor.currentLoop.load()) : 0;
+
+    // A live hit stays until the playhead comes round to its place again.
+    const float now = audioProcessor.destroyBeat.load(), before = lastTrailBeat;
+    auto swept = [&](const ScatterAudioProcessor::PlayedHit& h) {
+        if (h.beat >= L) return true;
+        if (now == before) return false;
+        return now > before ? (h.beat > before && h.beat <= now) : (h.beat > before || h.beat <= now);
+    };
+    liveTrail.erase(std::remove_if(liveTrail.begin(), liveTrail.end(), swept), liveTrail.end());
+    lastTrailBeat = now;
+    ScatterAudioProcessor::PlayedHit fresh[128];
+    for (int n; (n = audioProcessor.readPlayedHits(fresh, 128)) > 0;)
+        for (int i = 0; i < n; ++i)
+            if (!fresh[i].fromFile && liveTrail.size() < 1024) liveTrail.push_back(fresh[i]);
+
+    if (file != nullptr) audioProcessor.buildDestroyPreview(*displayPattern, loop);
+    else { displayPattern->clear(); displayPattern->loopBeats = L; }
+    for (const auto& p : liveTrail) {
+        Hit h; h.beat = p.beat; h.velocity = p.velocity;
+        if (displayPattern->add(p.lane, h)) displayPattern->active[p.lane] = true;
+    }
+    shownLoop = loop;
+    shownMutate = param("mutate");
+    if (file != shownFile) { shownFile = file; updateModeControls(); }
+}
+
 void ScatterAudioProcessorEditor::refreshDisplayPattern() {
     using namespace scatter;
+    if (audioProcessor.destroyMode() != shownDestroy) {
+        updateModeControls();
+        liveTrail.clear();
+        shownSeed = 0xFFFFFFFFu;                                  // rebuild the loop on the way back
+    }
     const uint32_t seed = audioProcessor.effectivePatternSeed();
     const uint32_t kitSeed = (uint32_t) param("kit_seed");
     const float d = param("density"), c = param("chaos"), m = param("mutate");
@@ -240,6 +360,10 @@ void ScatterAudioProcessorEditor::refreshDisplayPattern() {
                 updateLaneNames();
                 break;
             }
+    }
+    if (audioProcessor.destroyMode()) {
+        refreshDestroyDisplay();
+        return;
     }
     if (seed != shownSeed || d != shownDensity || c != shownChaos || m != shownMutate || bars != shownBars || loop != shownLoop) {
         generatePattern(*displayPattern, seed, d, c, bars);
@@ -413,9 +537,17 @@ void ScatterAudioProcessorEditor::drawGrid(juce::Graphics& g, juce::Rectangle<in
         }
     }
 
+    const bool destroy = audioProcessor.destroyMode();
+    if (destroy && displayPattern->totalHits() == 0 && shownFile == nullptr) {
+        g.setFont(LAF::monoFont(13.0f, true));
+        g.setColour(LAF::dimText);
+        g.drawText("PLAY NOTES INTO SCATTER LOOP, OR DROP A .MID FILE HERE",
+                   juce::Rectangle<float>(left, top, right - left, bottom - top), juce::Justification::centred, false);
+    }
+
     // playhead
-    if (audioProcessor.running.load()) {
-        const float x = xFor(audioProcessor.playheadBeat.load());
+    if (audioProcessor.running.load() || (destroy && !liveTrail.empty())) {
+        const float x = xFor(std::min(audioProcessor.playheadBeat.load(), L));
         g.setColour(juce::Colours::white.withAlpha(0.22f));
         g.fillRect(x - 3.0f, top - 4.0f, 6.0f, bottom - top + 4.0f);
         g.setColour(juce::Colours::white);
@@ -426,6 +558,7 @@ void ScatterAudioProcessorEditor::drawGrid(juce::Graphics& g, juce::Rectangle<in
     g.setColour(LAF::dimText);
     juce::String info = juce::String(displayPattern->totalHits()) + " HITS   LOOP " + juce::String(shownLoop + 1);
     if (shownMutate > 0.f) info += "   EVOLVING";
+    if (destroy) info = "DESTROY   " + info;
     g.drawText(info, f.toNearestInt().removeFromRight(300).withTrimmedRight(10).withHeight(20), juce::Justification::centredRight, false);
 }
 
@@ -467,6 +600,15 @@ void ScatterAudioProcessorEditor::resized() {
     beatSeed.setBounds(seedRow.removeFromLeft((int) (150 * s)).reduced(2));
     soundSeed.setBounds(seedRow.reduced(2));
     // (seed captions are drawn by the tooltip text; the two boxes sit under their buttons)
+    rollCol.removeFromTop(rgap);
+    auto modeRow = rollCol.removeFromTop((int) (28 * s));
+    modeBox.box.setBounds(modeRow.removeFromLeft((int) (104 * s)).reduced(2));
+    loadMidiButton.setBounds(modeRow.removeFromLeft((int) (94 * s)).reduced(2));
+    midiOutToggle.button.setBounds(modeRow.reduced(2));
+    auto fileRow = rollCol.removeFromTop((int) (24 * s));
+    clearMidiButton.setBounds(fileRow.removeFromRight((int) (32 * s)).reduced(2));
+    fileLabel.setBounds(fileRow);
+    fileLabel.setFont(LAF::monoFont(10.5f * s, true));
 
     const int numKnobs = 6;
     const int cellW = controls.getWidth() / numKnobs;
@@ -477,6 +619,18 @@ void ScatterAudioProcessorEditor::resized() {
         knobs[i]->label.setFont(LAF::monoFont(11.0f * s, true));
         knobs[i]->slider.setBounds(cell);
         knobs[i]->slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, juce::jmin(cellW - 4, (int) (72 * s)), (int) (16 * s));
+    }
+    // In Destroy mode, Drop takes Density's place and the two chop menus take Chaos's.
+    drop.label.setBounds(density.label.getBounds());
+    drop.label.setFont(LAF::monoFont(11.0f * s, true));
+    drop.slider.setBounds(density.slider.getBounds());
+    drop.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, juce::jmin(cellW - 4, (int) (72 * s)), (int) (16 * s));
+    auto chopCell = chaos.label.getBounds().getUnion(chaos.slider.getBounds()).reduced((int) (16 * s), 0);
+    for (auto pair : { std::make_pair(&spanLabel, &spanBox), std::make_pair(&gridLabel, &gridBox) }) {
+        pair.first->setBounds(chopCell.removeFromTop((int) (18 * s)));
+        pair.first->setFont(LAF::monoFont(11.0f * s, true));
+        pair.second->box.setBounds(chopCell.removeFromTop((int) (28 * s)));
+        chopCell.removeFromTop((int) (10 * s));
     }
 
     // ---- lane strips

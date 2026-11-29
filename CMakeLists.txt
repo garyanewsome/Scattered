@@ -49,6 +49,7 @@ target_sources(Scatter PRIVATE
     Source/PatternGenerator.h
     Source/ScatterEngine.h
     Source/Destroy.h
+    Source/MidiSource.h
     Source/ScatterLookAndFeel.h
     Source/Presets.h
 )
