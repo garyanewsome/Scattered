@@ -6,7 +6,7 @@
 #include "DrumLibrary.h"
 #include "FastRandom.h"
 
-namespace scatter {
+namespace scattered {
 
 constexpr int kLanes = 8;
 constexpr int kMaxHitsPerLane = 256;
@@ -301,4 +301,4 @@ inline void mutatePattern(Pattern& p, uint32_t variantSeed, float amount) {
     }
 }
 
-} // namespace scatter
+} // namespace scattered

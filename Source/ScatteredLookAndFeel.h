@@ -3,13 +3,13 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 //==============================================================================
-// Scatter look: black stage, a vivid accent colour per lane.
+// Scattered look: black stage, a vivid accent colour per lane.
 //   Tonal sweeper -> violet   Noise engine -> cyan     Boom engine -> orange
 //   FX            -> lime     Space/reverb -> pink     Global/master -> white
 // Controls take their colour from rotarySliderFillColourId / ComboBox outline /
 // ToggleButton tick colour, so a section is tinted by setting those once.
 //==============================================================================
-class ScatterLookAndFeel : public juce::LookAndFeel_V4
+class ScatteredLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
     static inline const juce::Colour background { 0xff050507 };
@@ -30,7 +30,7 @@ public:
         return c[lane & 7];
     }
 
-    ScatterLookAndFeel()
+    ScatteredLookAndFeel()
     {
         setColour (juce::ResizableWindow::backgroundColourId, background);
         setColour (juce::Label::textColourId, juce::Colour (0xffe9e9f2));

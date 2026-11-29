@@ -4,20 +4,20 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <memory>
 #include "PluginProcessor.h"
-#include "ScatterLookAndFeel.h"
+#include "ScatteredLookAndFeel.h"
 
 /**
  * Scatter Loop editor: a live grid of the generated loop (one coloured row per
  * lane, with a playhead and hit flashes), Roll buttons, generator knobs and
  * eight lane strips.
  */
-class ScatterAudioProcessorEditor : public juce::AudioProcessorEditor,
+class ScatteredAudioProcessorEditor : public juce::AudioProcessorEditor,
                                     public juce::FileDragAndDropTarget,
                                     private juce::Timer
 {
 public:
-    explicit ScatterAudioProcessorEditor(ScatterAudioProcessor&);
-    ~ScatterAudioProcessorEditor() override;
+    explicit ScatteredAudioProcessorEditor(ScatteredAudioProcessor&);
+    ~ScatteredAudioProcessorEditor() override;
 
     void paint(juce::Graphics&) override;
     void resized() override;
@@ -56,8 +56,8 @@ private:
     void promptSavePreset();
     float param(const char* id) const { return audioProcessor.apvts.getRawParameterValue(id)->load(); }
 
-    ScatterAudioProcessor& audioProcessor;
-    ScatterLookAndFeel lookAndFeel;
+    ScatteredAudioProcessor& audioProcessor;
+    ScatteredLookAndFeel lookAndFeel;
     juce::TooltipWindow tooltipWindow { this, 350 };
 
     // Header
@@ -70,8 +70,8 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> beatSeedAtt, soundSeedAtt;
     Knob density, chaos, mutate, swing, reverb, master;
     // Lanes
-    Knob laneVol[scatter::kLanes];
-    Toggle laneMute[scatter::kLanes];
+    Knob laneVol[scattered::kLanes];
+    Toggle laneMute[scattered::kLanes];
 
     // Destroy mode
     Choice modeBox, spanBox, gridBox;
@@ -80,7 +80,7 @@ private:
     juce::Label spanLabel, gridLabel, fileLabel;
     juce::TextButton loadMidiButton, clearMidiButton;
     std::unique_ptr<juce::FileChooser> chooser;
-    std::vector<ScatterAudioProcessor::PlayedHit> liveTrail;     // live hits still on the grid
+    std::vector<ScatteredAudioProcessor::PlayedHit> liveTrail;     // live hits still on the grid
     std::shared_ptr<const MidiSource> shownFile;
     juce::String midiError;
     float lastTrailBeat = 0.0f;
@@ -95,22 +95,22 @@ private:
 
     // What the grid shows: the same kit and loop the audio thread is playing, regenerated here
     // (generation is deterministic) so no data is shared between threads.
-    std::unique_ptr<scatter::Pattern> displayPattern = std::make_unique<scatter::Pattern>();
-    scatter::Kit displayKit;
+    std::unique_ptr<scattered::Pattern> displayPattern = std::make_unique<scattered::Pattern>();
+    scattered::Kit displayKit;
     uint32_t shownSeed = 0xFFFFFFFFu, shownKitSeed = 0xFFFFFFFFu;
     float shownDensity = -1, shownChaos = -1, shownMutate = -1;
     int shownBars = 0;
     long long shownLoop = -1;
-    uint32_t lastHits[scatter::kLanes] {};
-    float flash[scatter::kLanes] {};
+    uint32_t lastHits[scattered::kLanes] {};
+    float flash[scattered::kLanes] {};
     DrumLibrary names;   // only used for sound names
 
     juce::Rectangle<int> gridArea;
-    juce::TextButton laneName[scatter::kLanes];   // shows the sound; click to pick another
-    int shownSound[scatter::kLanes] {};
+    juce::TextButton laneName[scattered::kLanes];   // shows the sound; click to pick another
+    int shownSound[scattered::kLanes] {};
     void showSoundMenu(int lane);
     void updateLaneNames();
     float uiScale = 1.0f;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ScatterAudioProcessorEditor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ScatteredAudioProcessorEditor)
 };

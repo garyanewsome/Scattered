@@ -6,14 +6,14 @@
 #include "DrumLibrary.h"
 #include "PatternGenerator.h"
 
-namespace scatter {
+namespace scattered {
 
 /**
  * Plays scheduled hits from the drum library. Fixed-size, allocation-free:
  * a pool of voices, a small sorted trigger list, hat choke groups, reverse
  * playback, and per-hit pitch (resampling) and pan.
  */
-class ScatterEngine {
+class ScatteredEngine {
 public:
     static constexpr int kVoices = 64;
     static constexpr int kMaxTriggers = 1024;
@@ -137,4 +137,4 @@ private:
     uint32_t startCounter = 0;
 };
 
-} // namespace scatter
+} // namespace scattered

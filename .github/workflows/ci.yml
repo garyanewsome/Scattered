@@ -67,30 +67,30 @@ jobs:
         run: |
           set -e
           for f in \
-            "build/Scatter_artefacts/Release/VST3/Scatter Loop.vst3/Contents/MacOS/Scatter Loop" \
-            "build/Scatter_artefacts/Release/AU/Scatter Loop.component/Contents/MacOS/Scatter Loop" \
-            "build/Scatter_artefacts/Release/Standalone/Scatter Loop.app/Contents/MacOS/Scatter Loop"; do
+            "build/Scattered_artefacts/Release/VST3/Scatter Loop.vst3/Contents/MacOS/Scatter Loop" \
+            "build/Scattered_artefacts/Release/AU/Scatter Loop.component/Contents/MacOS/Scatter Loop" \
+            "build/Scattered_artefacts/Release/Standalone/Scatter Loop.app/Contents/MacOS/Scatter Loop"; do
             echo "== $f =="
             lipo -info "$f" | grep -q "x86_64 arm64" || { echo "not universal: $f"; exit 1; }
           done
 
       - name: Package
         run: |
-          cd build/Scatter_artefacts/Release
-          zip -r "${GITHUB_WORKSPACE}/Scatter-macOS-universal.zip" VST3 AU Standalone
+          cd build/Scattered_artefacts/Release
+          zip -r "${GITHUB_WORKSPACE}/Scattered-macOS-universal.zip" VST3 AU Standalone
 
       - name: Build installer disk image
         # Double-click installer + uninstaller for non-technical users.
         # Unsigned unless Developer ID secrets are added (see installer/).
         env:
           DESCRIPTION: a random drum and percussion loop machine
-        run: ./installer/build_installer.sh build/Scatter_artefacts/Release
+        run: ./installer/build_installer.sh build/Scattered_artefacts/Release
 
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            Scatter-macOS-universal.zip
+            Scattered-macOS-universal.zip
             dist/*-macOS.dmg
           generate_release_notes: true
           body: |

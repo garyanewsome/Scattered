@@ -5,14 +5,14 @@
 #include <atomic>
 #include "DrumLibrary.h"
 #include "PatternGenerator.h"
-#include "ScatterEngine.h"
+#include "ScatteredEngine.h"
 #include "Destroy.h"
 #include "MidiSource.h"
 
-class ScatterAudioProcessor : public juce::AudioProcessor {
+class ScatteredAudioProcessor : public juce::AudioProcessor {
 public:
-    ScatterAudioProcessor();
-    ~ScatterAudioProcessor() override;
+    ScatteredAudioProcessor();
+    ~ScatteredAudioProcessor() override;
 
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
@@ -51,7 +51,7 @@ public:
     std::atomic<float> playheadBeat { 0.0f };
     std::atomic<bool> running { false };
     std::atomic<long long> currentLoop { 0 };
-    std::atomic<uint32_t> laneHits[scatter::kLanes] {};
+    std::atomic<uint32_t> laneHits[scattered::kLanes] {};
 
     // Destroy mode. The hits actually played are handed to the editor through a small
     // single-producer, single-consumer queue so the grid can draw them.
@@ -64,7 +64,7 @@ public:
     void clearMidiSource();
     std::shared_ptr<const MidiSource> midiSource() const;
     // What loop number `loop` of the loaded file will play, for the editor's grid.
-    void buildDestroyPreview(scatter::Pattern& out, long long loop) const;
+    void buildDestroyPreview(scattered::Pattern& out, long long loop) const;
     bool destroyMode() const { return pMode->load() > 0.5f; }
     static int gridFromChoice(int index) { static const int g[3] = { 2, 4, 8 }; return g[index < 0 ? 0 : (index > 2 ? 2 : index)]; }
     static float spanFromChoice(int index) { static const float s[3] = { 0.5f, 1.0f, 2.0f }; return s[index < 0 ? 0 : (index > 2 ? 2 : index)]; }
@@ -75,7 +75,7 @@ public:
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
-    const scatter::Pattern& patternForLoop(long long loop, float mutate, uint32_t seed);
+    const scattered::Pattern& patternForLoop(long long loop, float mutate, uint32_t seed);
     float param(const char* id) const { return apvts.getRawParameterValue(id)->load(); }
 
     // Cached parameter handles.
@@ -84,9 +84,9 @@ private:
     std::atomic<float>* pSwing = nullptr;   std::atomic<float>* pSync = nullptr;  std::atomic<float>* pPlay = nullptr;
     std::atomic<float>* pTempo = nullptr;   std::atomic<float>* pMidiSeed = nullptr;
     std::atomic<float>* pMaster = nullptr;  std::atomic<float>* pReverb = nullptr;
-    std::atomic<float>* pLaneVol[scatter::kLanes] {};
-    std::atomic<float>* pLaneMute[scatter::kLanes] {};
-    std::atomic<float>* pLaneSound[scatter::kLanes] {};
+    std::atomic<float>* pLaneVol[scattered::kLanes] {};
+    std::atomic<float>* pLaneMute[scattered::kLanes] {};
+    std::atomic<float>* pLaneSound[scattered::kLanes] {};
 
     std::atomic<float>* pMode = nullptr; std::atomic<float>* pSpan = nullptr; std::atomic<float>* pGrid = nullptr;
     std::atomic<float>* pDrop = nullptr; std::atomic<float>* pMidiOut = nullptr;
@@ -103,7 +103,7 @@ private:
         uint32_t seed = 0;
     };
     Block blockSettings() const;                    // the chop controls; timing is filled in by processBlock
-    static scatter::destroy::Chop chopAt(const Block& block, double songBeat, float duration, int note);
+    static scattered::destroy::Chop chopAt(const Block& block, double songBeat, float duration, int note);
     void publishSource(std::shared_ptr<const MidiSource> next);
     void playFileNotes(const Block& block, const MidiSource& source);
     void processDestroy(juce::MidiBuffer& midi, const Block& block, bool running, const MidiSource* source,
@@ -112,7 +112,7 @@ private:
     void releaseNotes(int sampleOffset);            // note-offs for everything still sounding on MIDI out
     void resetDestroy();
 
-    scatter::destroy::Queue pending;
+    scattered::destroy::Queue pending;
     juce::MidiBuffer midiOut;
     double noteOffAt[16][128];                      // clock beat of the note-off owed, negative = silent
     int notesOn = 0;
@@ -133,13 +133,13 @@ private:
     PlayedHit playedHits[512] {};
 
     DrumLibrary library;
-    scatter::ScatterEngine engine;
+    scattered::ScatteredEngine engine;
     juce::Reverb reverb;
     double currentSampleRate = 44100.0;
 
     // Generated material, rebuilt only when the controlling parameters change.
-    scatter::Kit kit;                       // audio thread only
-    scatter::Pattern basePattern, variantPattern;
+    scattered::Kit kit;                       // audio thread only
+    scattered::Pattern basePattern, variantPattern;
     uint32_t keyKit = 0xFFFFFFFFu;
     struct PatternKey { uint32_t seed = 0xFFFFFFFFu; float density = -1.f, chaos = -1.f; int bars = 0;
         bool operator==(const PatternKey& o) const { return seed == o.seed && density == o.density && chaos == o.chaos && bars == o.bars; } } patternKey;
@@ -152,5 +152,5 @@ private:
     std::atomic<int> midiSeedValue { -1 };
     int currentProgram = 0;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ScatterAudioProcessor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ScatteredAudioProcessor)
 };

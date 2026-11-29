@@ -8,14 +8,14 @@
 
 /**
  * Destroy mode: someone else's rhythm (live MIDI or a .mid file) is chopped into
- * re-triggers and rests, and played on Scatter's kit.
+ * re-triggers and rests, and played on Scattered's kit.
  *
  * The chop is MidiDestruct's randomizeRhythm, one note at a time and without
  * allocating. Two differences, both needed for drums: a hit is always treated as
  * at least `span` long (drum notes are very short, and a live note has no known
  * length), and a hit too short to split can still be dropped.
  */
-namespace scatter {
+namespace scattered {
 namespace destroy {
 
 constexpr int kMaxSegments = 4;
@@ -75,7 +75,7 @@ inline uint32_t hitSeed(uint32_t seed, long long cellInLoop, int note, long long
     return s;
 }
 
-// Which of Scatter's lanes a MIDI note plays, following the General MIDI drum map. Lane roles are the
+// Which of Scattered's lanes a MIDI note plays, following the General MIDI drum map. Lane roles are the
 // kit's: 0 kick, 1 low drum, 2 snare/clap, 3 closed hat, 4 open hat, 5 percussion, 6 metal, 7 wildcard.
 inline int laneForNote(int note) {
     switch (note) {
@@ -138,4 +138,4 @@ private:
 };
 
 } // namespace destroy
-} // namespace scatter
+} // namespace scattered

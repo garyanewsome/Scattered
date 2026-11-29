@@ -105,7 +105,7 @@ namespace Presets
         if (! dir.createDirectory().wasOk())
             return false;
 
-        juce::XmlElement xml ("ScatterPreset");
+        juce::XmlElement xml ("ScatteredPreset");
         xml.setAttribute ("name", name);
         for (auto* p : proc.getParameters())
             if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
@@ -122,7 +122,7 @@ namespace Presets
     inline bool loadUser (juce::AudioProcessor& proc, const juce::File& file)
     {
         auto xml = juce::XmlDocument::parse (file);
-        if (xml == nullptr || ! xml->hasTagName ("ScatterPreset"))
+        if (xml == nullptr || ! xml->hasTagName ("ScatteredPreset"))
             return false;
 
         std::vector<std::pair<juce::String, float>> values;

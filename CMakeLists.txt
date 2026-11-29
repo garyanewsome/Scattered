@@ -6,7 +6,7 @@ if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES)
 endif()
 set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0" CACHE STRING "Target macOS deployment version" FORCE)
 
-project(Scatter VERSION 0.1.0 LANGUAGES C CXX OBJC OBJCXX)
+project(Scattered VERSION 0.1.0 LANGUAGES C CXX OBJC OBJCXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,7 +21,7 @@ set(JUCE_BUILD_EXAMPLES OFF CACHE INTERNAL "")
 set(JUCE_BUILD_EXTRAS OFF CACHE INTERNAL "")
 FetchContent_MakeAvailable(JUCE)
 
-juce_add_plugin(Scatter
+juce_add_plugin(Scattered
     VERSION "0.1.0"
     COMPANY_NAME "Gary A. Newsome"
     COMPANY_COPYRIGHT "Gary A. Newsome"
@@ -38,7 +38,7 @@ juce_add_plugin(Scatter
     PRODUCT_NAME "Scatter Loop"
 )
 
-target_sources(Scatter PRIVATE
+target_sources(Scattered PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginProcessor.h
     Source/PluginEditor.cpp
@@ -47,21 +47,21 @@ target_sources(Scatter PRIVATE
     Source/Biquad.h
     Source/DrumLibrary.h
     Source/PatternGenerator.h
-    Source/ScatterEngine.h
+    Source/ScatteredEngine.h
     Source/Destroy.h
     Source/MidiSource.h
-    Source/ScatterLookAndFeel.h
+    Source/ScatteredLookAndFeel.h
     Source/Presets.h
 )
 
-target_compile_definitions(Scatter PRIVATE
+target_compile_definitions(Scattered PRIVATE
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
 )
-target_include_directories(Scatter PRIVATE Source)
+target_include_directories(Scattered PRIVATE Source)
 
-target_link_libraries(Scatter PRIVATE
+target_link_libraries(Scattered PRIVATE
     juce::juce_audio_utils
     juce::juce_audio_processors
     juce::juce_audio_formats
@@ -74,17 +74,17 @@ target_link_libraries(Scatter PRIVATE
 )
 
 # Headless engine tests (not part of the default build):
-#   cmake --build <dir> --target ScatterTests && <dir>/ScatterTests_artefacts/Release/ScatterTests
-juce_add_console_app(ScatterTests PRODUCT_NAME "ScatterTests")
-set_target_properties(ScatterTests PROPERTIES EXCLUDE_FROM_ALL TRUE)
-target_sources(ScatterTests PRIVATE
-    Tests/ScatterTests.cpp
+#   cmake --build <dir> --target ScatteredTests && <dir>/ScatteredTests_artefacts/Release/ScatteredTests
+juce_add_console_app(ScatteredTests PRODUCT_NAME "ScatteredTests")
+set_target_properties(ScatteredTests PROPERTIES EXCLUDE_FROM_ALL TRUE)
+target_sources(ScatteredTests PRIVATE
+    Tests/ScatteredTests.cpp
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
 )
-target_include_directories(ScatterTests PRIVATE Source)
-target_compile_definitions(ScatterTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
-target_link_libraries(ScatterTests PRIVATE
+target_include_directories(ScatteredTests PRIVATE Source)
+target_compile_definitions(ScatteredTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+target_link_libraries(ScatteredTests PRIVATE
     juce::juce_audio_utils
     juce::juce_audio_processors
     juce::juce_audio_formats

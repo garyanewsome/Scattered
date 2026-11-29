@@ -1,9 +1,9 @@
 #include <deque>
-// Headless tests for Scatter. Build and run:
-//   cmake --build cmake-build --target ScatterTests
-//   cmake-build/ScatterTests_artefacts/Release/ScatterTests
-//   ... ScatterTests --render outdir     writes each factory preset to a WAV so you can listen
-//   ... ScatterTests --snapshot out.png [file.mid]  renders the editor offscreen (with a file: Destroy mode)
+// Headless tests for Scattered. Build and run:
+//   cmake --build cmake-build --target ScatteredTests
+//   cmake-build/ScatteredTests_artefacts/Release/ScatteredTests
+//   ... ScatteredTests --render outdir     writes each factory preset to a WAV so you can listen
+//   ... ScatteredTests --snapshot out.png [file.mid]  renders the editor offscreen (with a file: Destroy mode)
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -17,7 +17,7 @@
 #include "PluginProcessor.h"
 #include "Presets.h"
 
-using namespace scatter;
+using namespace scattered;
 
 namespace {
 
@@ -37,7 +37,7 @@ struct FakeHost : juce::AudioPlayHead {
     }
 };
 
-void setParam(ScatterAudioProcessor& p, const char* id, float v) {
+void setParam(ScatteredAudioProcessor& p, const char* id, float v) {
     auto* prm = p.apvts.getParameter(id);
     jassert(prm != nullptr);
     prm->setValueNotifyingHost(prm->convertTo0to1(v));
@@ -49,7 +49,7 @@ struct Audio { std::vector<float> l, r; };
 // Renders through the real processor. If host != nullptr the transport drives it,
 // otherwise it free-runs (sync = Free Run, play = Play).
 Audio run(int block, int total, const Params& params, FakeHost* host = nullptr, double sr = 48000.0) {
-    ScatterAudioProcessor proc;
+    ScatteredAudioProcessor proc;
     if (host) proc.setPlayHead(host);
     proc.setPlayConfigDetails(0, 2, sr, block);
     proc.prepareToPlay(sr, block);
@@ -102,7 +102,7 @@ struct DestroyRun {
 
 using Notes = std::vector<std::pair<int, int>>;      // (sample position, note number)
 
-void feed(ScatterAudioProcessor& proc, DestroyRun& r, const Notes& notes, int block, int total) {
+void feed(ScatteredAudioProcessor& proc, DestroyRun& r, const Notes& notes, int block, int total) {
     juce::AudioBuffer<float> buf(2, block);
     const int base = (int) r.audio.l.size();
     for (int s = 0; s < total; s += block) {
@@ -118,8 +118,8 @@ void feed(ScatterAudioProcessor& proc, DestroyRun& r, const Notes& notes, int bl
     }
 }
 
-std::unique_ptr<ScatterAudioProcessor> destroyProc(int block, const Params& params) {
-    auto proc = std::make_unique<ScatterAudioProcessor>();
+std::unique_ptr<ScatteredAudioProcessor> destroyProc(int block, const Params& params) {
+    auto proc = std::make_unique<ScatteredAudioProcessor>();
     proc->setPlayConfigDetails(0, 2, 48000.0, block);
     proc->prepareToPlay(48000.0, block);
     setParam(*proc, "mode", 1.0f); setParam(*proc, "sync", 1.0f); setParam(*proc, "play", 1.0f);
@@ -269,18 +269,18 @@ juce::File writeDrumFile(const juce::String& name, int bars, double lead = 0.0, 
 
 void testDestroyFile() {
     std::cout << "[12] Destroy mode: a .mid file as the source\n";
-    const auto two = writeDrumFile("scatter-test-2bar.mid", 2);
+    const auto two = writeDrumFile("scattered-test-2bar.mid", 2);
     juce::String error;
     {
         auto s = MidiSource::load(two, error);
         check(s != nullptr && s->notes.size() == 16 && s->loopBeats == 8.0, "a two-bar file loads as 16 notes in an 8-beat loop");
-        auto late = MidiSource::load(writeDrumFile("scatter-test-late.mid", 1, 8.0), error);
+        auto late = MidiSource::load(writeDrumFile("scattered-test-late.mid", 1, 8.0), error);
         check(late != nullptr && late->loopBeats == 4.0 && late->notes.front().beat == 0.0, "empty bars before the first note are skipped");
-        auto pickup = MidiSource::load(writeDrumFile("scatter-test-pickup.mid", 1, 1.5), error);
+        auto pickup = MidiSource::load(writeDrumFile("scattered-test-pickup.mid", 1, 1.5), error);
         check(pickup != nullptr && pickup->notes.front().beat == 1.5 && pickup->loopBeats == 8.0, "a part-bar rest at the start is kept");
-        auto waltz = MidiSource::load(writeDrumFile("scatter-test-3-4.mid", 2, 0.0, 3), error);
+        auto waltz = MidiSource::load(writeDrumFile("scattered-test-3-4.mid", 2, 0.0, 3), error);
         check(waltz != nullptr && waltz->loopBeats == 6.0, "bar length follows the time signature");
-        auto junk = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("scatter-test-junk.mid");
+        auto junk = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("scattered-test-junk.mid");
         junk.replaceWithText("not midi");
         check(MidiSource::load(junk, error) == nullptr && error.isNotEmpty(), "a bad file is refused with a message");
     }
@@ -352,7 +352,7 @@ void testDestroyFile() {
         DestroyRun b; setParam(*other, "midi_out", 1.0f); feed(*other, b, {}, 512, total);
         check(b.onTimes() == a.onTimes(), "a restored project plays identically, even with the original file gone");
 
-        ScatterAudioProcessor empty; juce::MemoryBlock none; empty.getStateInformation(none);
+        ScatteredAudioProcessor empty; juce::MemoryBlock none; empty.getStateInformation(none);
         other->setStateInformation(none.getData(), (int) none.getSize());
         check(other->midiSource() == nullptr, "restoring a project without a file removes the file");
     }
@@ -387,14 +387,14 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (argc >= 3 && juce::String(argv[1]) == "--snapshot") {
-        ScatterAudioProcessor proc;
+        ScatteredAudioProcessor proc;
         proc.setPlayConfigDetails(0, 2, sr, 512);
         proc.prepareToPlay(sr, 512);
         const bool withFile = argc >= 4 && juce::String(argv[3]).endsWithIgnoreCase(".mid");
         if (argc >= 4 && !withFile) proc.setCurrentProgram(juce::String(argv[3]).getIntValue());
         std::unique_ptr<juce::AudioProcessorEditor> ed(proc.createEditor());
         if (withFile)
-            static_cast<ScatterAudioProcessorEditor*>(ed.get())->loadMidi(juce::File::getCurrentWorkingDirectory().getChildFile(juce::String(argv[3])));
+            static_cast<ScatteredAudioProcessorEditor*>(ed.get())->loadMidi(juce::File::getCurrentWorkingDirectory().getChildFile(juce::String(argv[3])));
         ed->setVisible(true);
         auto img = ed->createComponentSnapshot(ed->getLocalBounds(), true, 1.0f);
         juce::File out(argv[2]); out.deleteFile();
@@ -404,7 +404,7 @@ int main(int argc, char** argv) {
         return ok ? 0 : 1;
     }
 
-    std::cout << "Scatter tests\n";
+    std::cout << "Scattered tests\n";
 
     {
         std::cout << "[1] The drum library: 128 generated sounds, all usable\n";
@@ -554,10 +554,10 @@ int main(int argc, char** argv) {
     {
         std::cout << "[5] Playback is sample-accurate, chokes hats, and reverses\n";
         DrumLibrary lib; lib.prepare(sr);
-        ScatterEngine eng; eng.prepare(&lib);
+        ScatteredEngine eng; eng.prepare(&lib);
         const float gains[kLanes] = { 1, 1, 1, 1, 1, 1, 1, 1 };
         std::vector<float> l(2000, 0.f), r(2000, 0.f);
-        ScatterEngine::Trigger t; t.offset = 137; t.sound = DrumLibrary::indexOf(DrumLibrary::Snare, 2);
+        ScatteredEngine::Trigger t; t.offset = 137; t.sound = DrumLibrary::indexOf(DrumLibrary::Snare, 2);
         eng.schedule(t);
         eng.render(l.data(), r.data(), 2000, gains);
         double before = 0, after = 0;
@@ -566,11 +566,11 @@ int main(int argc, char** argv) {
         check(before == 0.0 && after > 0.05, "a hit scheduled at sample 137 is silent before it and sounding after");
 
         auto tailEnergy = [&](bool chokeWithClosed) {
-            ScatterEngine e; e.prepare(&lib);
+            ScatteredEngine e; e.prepare(&lib);
             std::vector<float> a(20000, 0.f), b(20000, 0.f);
-            ScatterEngine::Trigger o; o.offset = 0; o.sound = DrumLibrary::indexOf(DrumLibrary::HatOpen, 3);
+            ScatteredEngine::Trigger o; o.offset = 0; o.sound = DrumLibrary::indexOf(DrumLibrary::HatOpen, 3);
             e.schedule(o);
-            if (chokeWithClosed) { ScatterEngine::Trigger c; c.offset = 3000; c.velocity = 0.0f; c.sound = DrumLibrary::indexOf(DrumLibrary::HatClosed, 1); e.schedule(c); }
+            if (chokeWithClosed) { ScatteredEngine::Trigger c; c.offset = 3000; c.velocity = 0.0f; c.sound = DrumLibrary::indexOf(DrumLibrary::HatClosed, 1); e.schedule(c); }
             e.render(a.data(), b.data(), 20000, gains);
             double en = 0; for (int i = 4000; i < 20000; ++i) en += (double) a[(size_t) i] * a[(size_t) i];
             return en;
@@ -582,9 +582,9 @@ int main(int argc, char** argv) {
         const int len = (int) lib.sound(crash).size();
         double ratio[2] = {};
         for (int pass = 0; pass < 2; ++pass) {
-            ScatterEngine e; e.prepare(&lib);
+            ScatteredEngine e; e.prepare(&lib);
             std::vector<float> a(len + 1000, 0.f), b(len + 1000, 0.f);
-            ScatterEngine::Trigger x; x.offset = 0; x.reverse = (pass == 1); x.sound = crash;
+            ScatteredEngine::Trigger x; x.offset = 0; x.reverse = (pass == 1); x.sound = crash;
             e.schedule(x);
             e.render(a.data(), b.data(), len + 1000, gains);
             const double start = rms(a, 20, 600), end = rms(a, len - 4000, len - 3400);
@@ -608,7 +608,7 @@ int main(int argc, char** argv) {
 
         auto d = run(512, 48000, { {"density", 0.8f}, {"play", 0.0f} });
         // run() forces play=1 when there is no host, so check stop directly:
-        ScatterAudioProcessor proc;
+        ScatteredAudioProcessor proc;
         proc.setPlayConfigDetails(0, 2, sr, 512); proc.prepareToPlay(sr, 512);
         setParam(proc, "sync", 1.0f); setParam(proc, "play", 0.0f);
         juce::AudioBuffer<float> buf(2, 512); juce::MidiBuffer mm; float pk = 0;
@@ -654,7 +654,7 @@ int main(int argc, char** argv) {
         bool finite = true; for (float v : loud.l) finite &= std::isfinite(v);
         check(finite && peak(loud) <= 1.0f, "everything at maximum with +6 dB: finite, peak " + juce::String(peak(loud), 3));
 
-        ScatterAudioProcessor proc;
+        ScatteredAudioProcessor proc;
         proc.setPlayConfigDetails(0, 2, sr, 512); proc.prepareToPlay(sr, 512);
         setParam(proc, "midi_seed", 1.0f);
         const uint32_t before = proc.effectivePatternSeed();
@@ -677,7 +677,7 @@ int main(int argc, char** argv) {
 
         proc.setCurrentProgram(3);
         juce::MemoryBlock blob; proc.getStateInformation(blob);
-        ScatterAudioProcessor other; other.setPlayConfigDetails(0, 2, sr, 512); other.prepareToPlay(sr, 512);
+        ScatteredAudioProcessor other; other.setPlayConfigDetails(0, 2, sr, 512); other.prepareToPlay(sr, 512);
         other.setStateInformation(blob.getData(), (int) blob.getSize());
         check(other.apvts.state.getProperty("presetName").toString() == proc.getProgramName(3), "the chosen preset's name survives saving and restoring state");
     }
@@ -701,7 +701,7 @@ int main(int argc, char** argv) {
         check(kb < 0.3 && hb > 0.8, "forcing every lane to a kick sounds dark (" + juce::String(kb, 2) + "), to a hat sounds bright (" + juce::String(hb, 2) + ")");
         check(ab > kb * 1.5 && ab < hb, "AUTO (a mixed kit, " + juce::String(ab, 2) + ") sits between all-kick and all-hat");
 
-        ScatterAudioProcessor proc; proc.setPlayConfigDetails(0, 2, sr, 512); proc.prepareToPlay(sr, 512);
+        ScatteredAudioProcessor proc; proc.setPlayConfigDetails(0, 2, sr, 512); proc.prepareToPlay(sr, 512);
         setParam(proc, "lane3_sound", 40.0f);
         const int manualBefore = proc.effectiveSound(2), autoBefore = proc.effectiveSound(0);
         setParam(proc, "kit_seed", 31415.0f);
@@ -711,7 +711,7 @@ int main(int argc, char** argv) {
         check(someAutoMoved, "lanes left on AUTO still follow the sound seed");
 
         // Auditioning: works with the transport stopped and even on a muted lane.
-        ScatterAudioProcessor ap; FakeHost stopped; stopped.playing = false; ap.setPlayHead(&stopped);
+        ScatteredAudioProcessor ap; FakeHost stopped; stopped.playing = false; ap.setPlayHead(&stopped);
         ap.setPlayConfigDetails(0, 2, sr, 512); ap.prepareToPlay(sr, 512);
         for (int i = 1; i <= 8; ++i) setParam(ap, ("lane" + std::to_string(i) + "_mute").c_str(), 1.0f);
         juce::AudioBuffer<float> buf(2, 512); juce::MidiBuffer mm;

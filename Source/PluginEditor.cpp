@@ -7,14 +7,14 @@ constexpr int kBaseHeight = 740;
 constexpr int kHeaderHeight = 70;
 constexpr int kGridHeight = 292;
 constexpr int kControlsHeight = 150;
-using LAF = ScatterLookAndFeel;
+using LAF = ScatteredLookAndFeel;
 
 juce::String pct(double v) { return juce::String(juce::roundToInt(v * 100.0)) + " %"; }
 double pctFrom(const juce::String& t) { return t.retainCharacters("+-.0123456789").getDoubleValue() / 100.0; }
 } // namespace
 
 //==============================================================================
-ScatterAudioProcessorEditor::ScatterAudioProcessorEditor(ScatterAudioProcessor& p)
+ScatteredAudioProcessorEditor::ScatteredAudioProcessorEditor(ScatteredAudioProcessor& p)
     : AudioProcessorEditor(&p), audioProcessor(p)
 {
     setLookAndFeel(&lookAndFeel);
@@ -107,7 +107,7 @@ ScatterAudioProcessorEditor::ScatterAudioProcessorEditor(ScatterAudioProcessor& 
     addChildComponent(clearMidiButton);
 
     // ---- lanes
-    for (int i = 0; i < scatter::kLanes; ++i) {
+    for (int i = 0; i < scattered::kLanes; ++i) {
         const auto colour = LAF::laneColour(i);
         const juce::String n = juce::String(i + 1);
         addKnob(laneVol[i], "lane" + n + "_vol", "LEVEL", "Level of lane " + n + ".", colour);
@@ -162,12 +162,12 @@ ScatterAudioProcessorEditor::ScatterAudioProcessorEditor(ScatterAudioProcessor& 
     startTimerHz(30);
 }
 
-ScatterAudioProcessorEditor::~ScatterAudioProcessorEditor() {
+ScatteredAudioProcessorEditor::~ScatteredAudioProcessorEditor() {
     stopTimer();
     setLookAndFeel(nullptr);
 }
 
-void ScatterAudioProcessorEditor::rollParam(const char* id) {
+void ScatteredAudioProcessorEditor::rollParam(const char* id) {
     if (auto* prm = audioProcessor.apvts.getParameter(id)) {
         prm->beginChangeGesture();
         prm->setValueNotifyingHost(juce::Random::getSystemRandom().nextFloat());
@@ -175,7 +175,7 @@ void ScatterAudioProcessorEditor::rollParam(const char* id) {
     }
 }
 
-void ScatterAudioProcessorEditor::addKnob(Knob& k, const juce::String& id, const juce::String& title, const juce::String& tip, juce::Colour accent) {
+void ScatteredAudioProcessorEditor::addKnob(Knob& k, const juce::String& id, const juce::String& title, const juce::String& tip, juce::Colour accent) {
     k.slider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
     k.slider.setRotaryParameters(juce::MathConstants<float>::pi * 1.2f, juce::MathConstants<float>::pi * 2.8f, true);
     k.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 64, 16);
@@ -190,7 +190,7 @@ void ScatterAudioProcessorEditor::addKnob(Knob& k, const juce::String& id, const
     addAndMakeVisible(k.label);
 }
 
-void ScatterAudioProcessorEditor::addChoice(Choice& c, const juce::String& id, const juce::StringArray& items, const juce::String& tip, juce::Colour accent) {
+void ScatteredAudioProcessorEditor::addChoice(Choice& c, const juce::String& id, const juce::StringArray& items, const juce::String& tip, juce::Colour accent) {
     c.box.addItemList(items, 1);
     c.box.setTooltip(tip);
     c.box.setColour(juce::ComboBox::outlineColourId, accent);
@@ -198,7 +198,7 @@ void ScatterAudioProcessorEditor::addChoice(Choice& c, const juce::String& id, c
     addAndMakeVisible(c.box);
 }
 
-void ScatterAudioProcessorEditor::addToggle(Toggle& t, const juce::String& id, const juce::String& title, const juce::String& tip, juce::Colour accent) {
+void ScatteredAudioProcessorEditor::addToggle(Toggle& t, const juce::String& id, const juce::String& title, const juce::String& tip, juce::Colour accent) {
     t.button.setButtonText(title);
     t.button.setTooltip(tip);
     t.button.setColour(juce::ToggleButton::tickColourId, accent);
@@ -207,7 +207,7 @@ void ScatterAudioProcessorEditor::addToggle(Toggle& t, const juce::String& id, c
 }
 
 //==============================================================================
-void ScatterAudioProcessorEditor::refreshPresetList(const juce::String& selectName) {
+void ScatteredAudioProcessorEditor::refreshPresetList(const juce::String& selectName) {
     presetBox.clear(juce::dontSendNotification);
     int id = 1;
     for (const auto& p : Presets::factory()) presetBox.addItem(p.name, id++);
@@ -225,7 +225,7 @@ void ScatterAudioProcessorEditor::refreshPresetList(const juce::String& selectNa
     }
 }
 
-void ScatterAudioProcessorEditor::stepPreset(int delta) {
+void ScatteredAudioProcessorEditor::stepPreset(int delta) {
     const int count = presetBox.getNumItems();
     if (count == 0) return;
     int index = presetBox.getSelectedItemIndex();
@@ -235,7 +235,7 @@ void ScatterAudioProcessorEditor::stepPreset(int delta) {
     }
 }
 
-void ScatterAudioProcessorEditor::promptSavePreset() {
+void ScatteredAudioProcessorEditor::promptSavePreset() {
     auto* w = new juce::AlertWindow("Save preset", "Name this loop:", juce::MessageBoxIconType::NoIcon, this);
     w->addTextEditor("name", "My Loop");
     w->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
@@ -252,15 +252,15 @@ void ScatterAudioProcessorEditor::promptSavePreset() {
 }
 
 //==============================================================================
-bool ScatterAudioProcessorEditor::isInterestedInFileDrag(const juce::StringArray& files) {
+bool ScatteredAudioProcessorEditor::isInterestedInFileDrag(const juce::StringArray& files) {
     return files.size() == 1 && (files[0].endsWithIgnoreCase(".mid") || files[0].endsWithIgnoreCase(".midi"));
 }
 
-void ScatterAudioProcessorEditor::filesDropped(const juce::StringArray& files, int, int) {
+void ScatteredAudioProcessorEditor::filesDropped(const juce::StringArray& files, int, int) {
     if (isInterestedInFileDrag(files)) loadMidi(juce::File(files[0]));
 }
 
-void ScatterAudioProcessorEditor::chooseMidiFile() {
+void ScatteredAudioProcessorEditor::chooseMidiFile() {
     chooser = std::make_unique<juce::FileChooser>("Choose a MIDI file", juce::File(), "*.mid;*.midi");
     chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                          [this](const juce::FileChooser& fc) {
@@ -269,7 +269,7 @@ void ScatterAudioProcessorEditor::chooseMidiFile() {
                          });
 }
 
-void ScatterAudioProcessorEditor::loadMidi(const juce::File& file) {
+void ScatteredAudioProcessorEditor::loadMidi(const juce::File& file) {
     juce::String error;
     if (audioProcessor.loadMidiSource(file, error)) {
         midiError.clear();
@@ -286,7 +286,7 @@ void ScatterAudioProcessorEditor::loadMidi(const juce::File& file) {
     repaint();
 }
 
-void ScatterAudioProcessorEditor::updateModeControls() {
+void ScatteredAudioProcessorEditor::updateModeControls() {
     const bool destroy = audioProcessor.destroyMode();
     shownDestroy = destroy;
     const auto file = audioProcessor.midiSource();
@@ -305,23 +305,23 @@ void ScatterAudioProcessorEditor::updateModeControls() {
                       juce::dontSendNotification);
 }
 
-void ScatterAudioProcessorEditor::refreshDestroyDisplay() {
-    using namespace scatter;
+void ScatteredAudioProcessorEditor::refreshDestroyDisplay() {
+    using namespace scattered;
     const auto file = audioProcessor.midiSource();
     const float L = file != nullptr ? (float) file->loopBeats
-                                    : 4.0f * (float) ScatterAudioProcessor::barsFromChoice((int) param("bars"));
+                                    : 4.0f * (float) ScatteredAudioProcessor::barsFromChoice((int) param("bars"));
     const long long loop = audioProcessor.running.load() ? std::max(0LL, audioProcessor.currentLoop.load()) : 0;
 
     // A live hit stays until the playhead comes round to its place again.
     const float now = audioProcessor.destroyBeat.load(), before = lastTrailBeat;
-    auto swept = [&](const ScatterAudioProcessor::PlayedHit& h) {
+    auto swept = [&](const ScatteredAudioProcessor::PlayedHit& h) {
         if (h.beat >= L) return true;
         if (now == before) return false;
         return now > before ? (h.beat > before && h.beat <= now) : (h.beat > before || h.beat <= now);
     };
     liveTrail.erase(std::remove_if(liveTrail.begin(), liveTrail.end(), swept), liveTrail.end());
     lastTrailBeat = now;
-    ScatterAudioProcessor::PlayedHit fresh[128];
+    ScatteredAudioProcessor::PlayedHit fresh[128];
     for (int n; (n = audioProcessor.readPlayedHits(fresh, 128)) > 0;)
         for (int i = 0; i < n; ++i)
             if (!fresh[i].fromFile && liveTrail.size() < 1024) liveTrail.push_back(fresh[i]);
@@ -337,8 +337,8 @@ void ScatterAudioProcessorEditor::refreshDestroyDisplay() {
     if (file != shownFile) { shownFile = file; updateModeControls(); }
 }
 
-void ScatterAudioProcessorEditor::refreshDisplayPattern() {
-    using namespace scatter;
+void ScatteredAudioProcessorEditor::refreshDisplayPattern() {
+    using namespace scattered;
     if (audioProcessor.destroyMode() != shownDestroy) {
         updateModeControls();
         liveTrail.clear();
@@ -347,7 +347,7 @@ void ScatterAudioProcessorEditor::refreshDisplayPattern() {
     const uint32_t seed = audioProcessor.effectivePatternSeed();
     const uint32_t kitSeed = (uint32_t) param("kit_seed");
     const float d = param("density"), c = param("chaos"), m = param("mutate");
-    const int bars = ScatterAudioProcessor::barsFromChoice((int) param("bars"));
+    const int bars = ScatteredAudioProcessor::barsFromChoice((int) param("bars"));
     const long long loop = audioProcessor.running.load() ? audioProcessor.currentLoop.load() : 0;
 
     if (kitSeed != shownKitSeed) {
@@ -372,14 +372,14 @@ void ScatterAudioProcessorEditor::refreshDisplayPattern() {
     }
 }
 
-void ScatterAudioProcessorEditor::updateLaneNames() {
-    for (int i = 0; i < scatter::kLanes; ++i) {
+void ScatteredAudioProcessorEditor::updateLaneNames() {
+    for (int i = 0; i < scattered::kLanes; ++i) {
         shownSound[i] = audioProcessor.effectiveSound(i);
         laneName[i].setButtonText(juce::String(audioProcessor.laneIsManual(i) ? "* " : "") + DrumLibrary::nameOf(shownSound[i]));
     }
 }
 
-void ScatterAudioProcessorEditor::showSoundMenu(int lane) {
+void ScatteredAudioProcessorEditor::showSoundMenu(int lane) {
     const int current = audioProcessor.effectiveSound(lane);
     const bool manual = audioProcessor.laneIsManual(lane);
     juce::PopupMenu menu;
@@ -407,9 +407,9 @@ void ScatterAudioProcessorEditor::showSoundMenu(int lane) {
     });
 }
 
-void ScatterAudioProcessorEditor::timerCallback() {
+void ScatteredAudioProcessorEditor::timerCallback() {
     refreshDisplayPattern();
-    for (int i = 0; i < scatter::kLanes; ++i) {
+    for (int i = 0; i < scattered::kLanes; ++i) {
         const uint32_t h = audioProcessor.laneHits[i].load();
         if (h != lastHits[i]) { lastHits[i] = h; flash[i] = 1.0f; }
         flash[i] *= 0.82f;
@@ -418,7 +418,7 @@ void ScatterAudioProcessorEditor::timerCallback() {
 }
 
 //==============================================================================
-void ScatterAudioProcessorEditor::paint(juce::Graphics& g) {
+void ScatteredAudioProcessorEditor::paint(juce::Graphics& g) {
     uiScale = (float) getWidth() / (float) kBaseWidth;
     const float s = uiScale;
     g.fillAll(LAF::background);
@@ -455,9 +455,9 @@ void ScatterAudioProcessorEditor::paint(juce::Graphics& g) {
 
     // Lane strip panels
     const float ch = 8.0f * s;
-    for (int i = 0; i < scatter::kLanes; ++i) {
+    for (int i = 0; i < scattered::kLanes; ++i) {
         const auto c = LAF::laneColour(i);
-        const float colW = (float) (kBaseWidth - 28) / (float) scatter::kLanes;
+        const float colW = (float) (kBaseWidth - 28) / (float) scattered::kLanes;
         juce::Rectangle<float> r((14.0f + (float) i * colW + 3.0f) * s,
                                  (float) (kHeaderHeight + 4 + kGridHeight + kControlsHeight + 12) * s,
                                  (colW - 6.0f) * s, (float) (kBaseHeight - (kHeaderHeight + kGridHeight + kControlsHeight + 12) - 12) * s);
@@ -474,7 +474,7 @@ void ScatterAudioProcessorEditor::paint(juce::Graphics& g) {
     }
 }
 
-void ScatterAudioProcessorEditor::drawGrid(juce::Graphics& g, juce::Rectangle<int> area) {
+void ScatteredAudioProcessorEditor::drawGrid(juce::Graphics& g, juce::Rectangle<int> area) {
     const auto f = area.toFloat();
     g.setColour(juce::Colour(0xff08080d));
     g.fillRect(f);
@@ -484,7 +484,7 @@ void ScatterAudioProcessorEditor::drawGrid(juce::Graphics& g, juce::Rectangle<in
     const float labelW = 112.0f, pad = 8.0f;
     const float left = f.getX() + labelW, right = f.getRight() - pad;
     const float top = f.getY() + 24.0f, bottom = f.getBottom() - 8.0f;
-    const float rowH = (bottom - top) / (float) scatter::kLanes;
+    const float rowH = (bottom - top) / (float) scattered::kLanes;
     const float L = displayPattern->loopBeats;
     auto xFor = [&](float beat) { return left + (right - left) * beat / L; };
 
@@ -500,7 +500,7 @@ void ScatterAudioProcessorEditor::drawGrid(juce::Graphics& g, juce::Rectangle<in
         }
     }
 
-    for (int lane = 0; lane < scatter::kLanes; ++lane) {
+    for (int lane = 0; lane < scattered::kLanes; ++lane) {
         const auto c = LAF::laneColour(lane);
         const float y0 = top + rowH * (float) lane;
         const bool muted = param((juce::String("lane") + juce::String(lane + 1) + "_mute").toRawUTF8()) > 0.5f;
@@ -562,7 +562,7 @@ void ScatterAudioProcessorEditor::drawGrid(juce::Graphics& g, juce::Rectangle<in
     g.drawText(info, f.toNearestInt().removeFromRight(300).withTrimmedRight(10).withHeight(20), juce::Justification::centredRight, false);
 }
 
-void ScatterAudioProcessorEditor::resized() {
+void ScatteredAudioProcessorEditor::resized() {
     uiScale = (float) getWidth() / (float) kBaseWidth;
     const float s = uiScale;
     auto area = getLocalBounds();
@@ -636,8 +636,8 @@ void ScatterAudioProcessorEditor::resized() {
     // ---- lane strips
     area.removeFromTop((int) (12 * s));
     auto strips = area.reduced((int) (14 * s), (int) (12 * s));
-    const int colW = strips.getWidth() / scatter::kLanes;
-    for (int i = 0; i < scatter::kLanes; ++i) {
+    const int colW = strips.getWidth() / scattered::kLanes;
+    for (int i = 0; i < scattered::kLanes; ++i) {
         auto col = strips.removeFromLeft(colW).reduced((int) (8 * s), (int) (6 * s));
         laneName[i].setBounds(col.removeFromTop((int) (22 * s)));
         laneMute[i].button.setBounds(col.removeFromBottom((int) (22 * s)));
