@@ -425,7 +425,7 @@ void ScatteredAudioProcessorEditor::paint(juce::Graphics& g) {
 
     // Title: a colour per letter, taken from the lane palette.
     {
-        const juce::String title = "SCATTER LOOP";
+        const juce::String title = "SCATTERED";
         g.setFont(LAF::monoFont(26.0f * s, true));
         juce::GlyphArrangement ga;
         float x = 22.0f * s;
@@ -541,7 +541,7 @@ void ScatteredAudioProcessorEditor::drawGrid(juce::Graphics& g, juce::Rectangle<
     if (destroy && displayPattern->totalHits() == 0 && shownFile == nullptr) {
         g.setFont(LAF::monoFont(13.0f, true));
         g.setColour(LAF::dimText);
-        g.drawText("PLAY NOTES INTO SCATTER LOOP, OR DROP A .MID FILE HERE",
+        g.drawText("PLAY NOTES INTO SCATTERED, OR DROP A .MID FILE HERE",
                    juce::Rectangle<float>(left, top, right - left, bottom - top), juce::Justification::centred, false);
     }
 

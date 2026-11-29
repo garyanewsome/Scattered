@@ -88,13 +88,13 @@ namespace Presets
     inline juce::File userDirectory()
     {
         return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                   .getChildFile ("Scatter Loop").getChildFile ("Presets");
+                   .getChildFile ("Scattered").getChildFile ("Presets");
     }
 
     inline juce::Array<juce::File> userPresetFiles()
     {
         juce::Array<juce::File> files;
-        userDirectory().findChildFiles (files, juce::File::findFiles, false, "*.scatterpreset");
+        userDirectory().findChildFiles (files, juce::File::findFiles, false, "*.scatteredpreset");
         files.sort();
         return files;
     }
@@ -116,7 +116,7 @@ namespace Presets
                     e->setAttribute ("value", (double) ranged->convertFrom0to1 (ranged->getValue()));
                 }
 
-        return xml.writeTo (dir.getChildFile (juce::File::createLegalFileName (name) + ".scatterpreset"));
+        return xml.writeTo (dir.getChildFile (juce::File::createLegalFileName (name) + ".scatteredpreset"));
     }
 
     inline bool loadUser (juce::AudioProcessor& proc, const juce::File& file)

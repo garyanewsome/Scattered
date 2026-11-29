@@ -7,7 +7,7 @@
 #include "ScatteredLookAndFeel.h"
 
 /**
- * Scatter Loop editor: a live grid of the generated loop (one coloured row per
+ * Scattered editor: a live grid of the generated loop (one coloured row per
  * lane, with a playhead and hit flashes), Roll buttons, generator knobs and
  * eight lane strips.
  */
