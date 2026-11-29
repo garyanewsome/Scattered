@@ -32,12 +32,18 @@ ScatterAudioProcessor::ScatterAudioProcessor()
     pMidiSeed = apvts.getRawParameterValue("midi_seed");
     pMaster = apvts.getRawParameterValue("master");
     pReverb = apvts.getRawParameterValue("reverb");
+    pMode = apvts.getRawParameterValue("mode");
+    pSpan = apvts.getRawParameterValue("chop_span");
+    pGrid = apvts.getRawParameterValue("chop_grid");
+    pDrop = apvts.getRawParameterValue("drop");
+    pMidiOut = apvts.getRawParameterValue("midi_out");
     for (int i = 0; i < kLanes; ++i) {
         pLaneVol[i] = apvts.getRawParameterValue("lane" + juce::String(i + 1) + "_vol");
         pLaneMute[i] = apvts.getRawParameterValue("lane" + juce::String(i + 1) + "_mute");
         pLaneSound[i] = apvts.getRawParameterValue("lane" + juce::String(i + 1) + "_sound");
     }
     for (auto& h : laneHits) h.store(0);
+    resetDestroy();
 }
 
 ScatterAudioProcessor::~ScatterAudioProcessor() = default;
@@ -69,6 +75,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout ScatterAudioProcessor::creat
         // 0 = Auto (follow the sound seed); 1..128 = one specific library sound.
         p.push_back(std::make_unique<I>(juce::ParameterID("lane" + n + "_sound", 1), "Lane " + n + " Sound", 0, DrumLibrary::numSounds, 0));
     }
+    p.push_back(std::make_unique<C>(juce::ParameterID("mode", 1), "Mode", juce::StringArray("Loop", "Destroy"), 0));
+    p.push_back(std::make_unique<C>(juce::ParameterID("chop_span", 1), "Chop Span", juce::StringArray("1/8", "1/4", "1/2"), 1));
+    p.push_back(std::make_unique<C>(juce::ParameterID("chop_grid", 1), "Chop Grid", juce::StringArray("1/8", "1/16", "1/32"), 1));
+    p.push_back(std::make_unique<F>(juce::ParameterID("drop", 1), "Drop", 0.0f, 1.0f, 0.3f));
+    p.push_back(std::make_unique<C>(juce::ParameterID("midi_out", 1), "MIDI Out", juce::StringArray("Off", "On"), 0));
     return { p.begin(), p.end() };
 }
 
@@ -100,6 +111,8 @@ void ScatterAudioProcessor::prepareToPlay(double sampleRate, int)
     keyKit = 0xFFFFFFFFu;
     patternKey = PatternKey();
     variantLoop = -1;
+    midiOut.ensureSize(16384);
+    resetDestroy();
 }
 
 void ScatterAudioProcessor::releaseResources() {}
@@ -144,12 +157,14 @@ void ScatterAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     const int n = buffer.getNumSamples();
     const double fs = currentSampleRate > 0.0 ? currentSampleRate : getSampleRate();
     buffer.clear();
-    if (buffer.getNumChannels() < 2 || !library.ready()) return;
+    if (buffer.getNumChannels() < 2 || !library.ready()) { midi.clear(); return; }
 
-    for (const auto meta : midi) {
-        const auto m = meta.getMessage();
-        if (m.isNoteOn()) midiSeedValue.store(m.getNoteNumber());
-    }
+    const bool destroying = destroyMode();
+    if (!destroying)                                              // in Destroy mode notes are material, not seeds
+        for (const auto meta : midi) {
+            const auto m = meta.getMessage();
+            if (m.isNoteOn()) midiSeedValue.store(m.getNoteNumber());
+        }
 
     // ---- host timing
     double hostBpm = 0.0, ppq = 0.0;
@@ -197,7 +212,38 @@ void ScatterAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     }
     running.store(isRunning);
 
-    if (isRunning) {
+    midiOut.clear();
+    if (destroying) {
+        Block block;
+        block.numSamples = n;
+        block.bps = bps;
+        block.clock = destroyClock;
+        block.loopBeats = (double) key.bars * 4.0;
+        block.grid = gridFromChoice((int) pGrid->load());
+        block.span = spanFromChoice((int) pSpan->load());
+        block.drop = pDrop->load();
+        block.mutate = pMutate->load();
+        block.seed = (uint32_t) pPatternSeed->load();
+        if (isRunning) {
+            if (!follow && !wasRunning) freeBeat = 0.0;
+            block.songBeat = follow ? ppq : freeBeat;
+            idleBeat = block.songBeat + bps * n;
+            if (!follow) freeBeat = idleBeat;
+        } else {
+            block.songBeat = idleBeat;
+            idleBeat += bps * n;
+        }
+        processDestroy(midi, block, isRunning, laneGain, laneSound);
+        destroyClock += bps * n;
+    } else if (wasDestroying) {
+        releaseNotes(0);                                          // leaving the mode: nothing may hang
+        pending.clear();
+    }
+    wasDestroying = destroying;
+    midi.clear();
+    midi.addEvents(midiOut, 0, -1, 0);
+
+    if (isRunning && !destroying) {
         if (!follow && !wasRunning) freeBeat = 0.0;
         const double b0 = follow ? ppq : freeBeat;
         const double b1 = b0 + bps * n;
@@ -256,6 +302,127 @@ void ScatterAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     float* l = buffer.getWritePointer(0);
     float* r = buffer.getWritePointer(1);
     for (int i = 0; i < n; ++i) { l[i] = softLimit(l[i]); r[i] = softLimit(r[i]); }
+}
+
+//==============================================================================
+void ScatterAudioProcessor::resetDestroy()
+{
+    pending.clear();
+    for (auto& channel : noteOffAt)
+        for (auto& at : channel) at = -1.0;
+    notesOn = 0;
+    destroyClock = idleBeat = 0.0;
+    wasDestroying = wasMidiOut = false;
+}
+
+void ScatterAudioProcessor::releaseNotes(int sampleOffset)
+{
+    if (notesOn == 0) return;
+    for (int ch = 0; ch < 16; ++ch)
+        for (int note = 0; note < 128; ++note)
+            if (noteOffAt[ch][note] >= 0.0) {
+                midiOut.addEvent(juce::MidiMessage::noteOff(ch + 1, note), sampleOffset);
+                noteOffAt[ch][note] = -1.0;
+            }
+    notesOn = 0;
+}
+
+void ScatterAudioProcessor::destroyHit(const Block& b, double songBeat, double clockAt, float duration,
+                                       int note, int channel, float velocity, bool fromFile)
+{
+    // Which cell of the loop the hit belongs to; rounding absorbs the looseness of live playing.
+    const long long cellsPerLoop = std::max(1LL, (long long) std::llround(b.loopBeats * b.grid));
+    const long long cell = (long long) std::llround(songBeat * b.grid);
+    const long long inLoop = ((cell % cellsPerLoop) + cellsPerLoop) % cellsPerLoop;
+    const long long loop = (cell - inLoop) / cellsPerLoop;
+
+    const auto chopped = scatter::destroy::chop(std::max(duration, b.span), b.grid, b.drop,
+                                                scatter::destroy::hitSeed(b.seed, inLoop, note, loop, b.mutate));
+    for (int i = 0; i < chopped.count; ++i) {
+        scatter::destroy::Pending p;
+        p.due = clockAt + (double) chopped.segments[i].start;
+        p.length = chopped.segments[i].length;
+        p.note = note; p.channel = channel; p.velocity = velocity; p.fromFile = fromFile;
+        pending.push(p);
+    }
+}
+
+void ScatterAudioProcessor::processDestroy(juce::MidiBuffer& midi, const Block& b, bool isRunning,
+                                           const float* laneGain, const int* laneSound)
+{
+    juce::ignoreUnused(isRunning);
+    const bool sendMidi = pMidiOut->load() > 0.5f;
+    if (!sendMidi && wasMidiOut) releaseNotes(0);
+    wasMidiOut = sendMidi;
+    destroyLoopBeats.store((float) b.loopBeats);
+    const double inLoop = std::fmod(b.songBeat, b.loopBeats);
+    destroyBeat.store((float) (inLoop < 0.0 ? inLoop + b.loopBeats : inLoop));
+    playheadBeat.store(destroyBeat.load());
+    currentLoop.store((long long) std::floor(b.songBeat / b.loopBeats));
+
+    // ---- live hits
+    for (const auto meta : midi) {
+        const auto m = meta.getMessage();
+        if (!m.isNoteOn()) continue;                              // a drum hit's length comes from Chop Span
+        const int offset = juce::jlimit(0, b.numSamples - 1, meta.samplePosition);
+        destroyHit(b, b.songBeat + b.bps * offset, b.clock + b.bps * offset, 0.0f,
+                   m.getNoteNumber(), m.getChannel(), m.getFloatVelocity(), false);
+    }
+
+    // ---- everything that falls due in this block
+    const double end = b.clock + b.bps * b.numSamples;
+    scatter::destroy::Pending p;
+    while (pending.popDue(end - 1.0e-4 * b.bps, p)) {
+        const int offset = juce::jlimit(0, b.numSamples - 1, (int) std::floor((p.due - b.clock) / b.bps + 1.0e-4));
+        const int lane = scatter::destroy::laneForNote(p.note);
+        if (laneGain[lane] <= 0.0f) continue;                     // a muted lane is silent here and on MIDI out
+
+        scatter::ScatterEngine::Trigger t;
+        t.offset = offset; t.lane = lane; t.sound = laneSound[lane]; t.velocity = p.velocity;
+        if (engine.schedule(t)) laneHits[lane].fetch_add(1);
+
+        {
+            const auto scope = playedFifo.write(1);               // dropped if the editor is not reading
+            if (scope.blockSize1 > 0) {
+                const double at = std::fmod(b.songBeat + (p.due - b.clock), b.loopBeats);
+                playedHits[scope.startIndex1] = { (float) (at < 0.0 ? at + b.loopBeats : at), p.velocity, lane };
+            }
+        }
+
+        if (sendMidi) {
+            double& offAt = noteOffAt[p.channel - 1][p.note];
+            if (offAt >= 0.0) {                                   // still sounding: end it first
+                const int offOffset = juce::jlimit(0, offset, (int) std::floor((offAt - b.clock) / b.bps));
+                midiOut.addEvent(juce::MidiMessage::noteOff(p.channel, p.note), offOffset);
+                --notesOn;
+            }
+            midiOut.addEvent(juce::MidiMessage::noteOn(p.channel, p.note,
+                             (juce::uint8) juce::jlimit(1, 127, juce::roundToInt(p.velocity * 127.0f))), offset);
+            offAt = p.due + (double) p.length;
+            ++notesOn;
+        }
+    }
+
+    // ---- note-offs that fall due in this block
+    if (notesOn > 0)
+        for (int ch = 0; ch < 16; ++ch)
+            for (int note = 0; note < 128; ++note) {
+                const double offAt = noteOffAt[ch][note];
+                if (offAt < 0.0 || offAt >= end) continue;
+                midiOut.addEvent(juce::MidiMessage::noteOff(ch + 1, note),
+                                 juce::jlimit(0, b.numSamples - 1, (int) std::floor((offAt - b.clock) / b.bps)));
+                noteOffAt[ch][note] = -1.0;
+                --notesOn;
+            }
+}
+
+int ScatterAudioProcessor::readPlayedHits(PlayedHit* dest, int maxHits)
+{
+    const auto scope = playedFifo.read(juce::jmin(maxHits, playedFifo.getNumReady()));
+    int n = 0;
+    for (int i = 0; i < scope.blockSize1; ++i) dest[n++] = playedHits[scope.startIndex1 + i];
+    for (int i = 0; i < scope.blockSize2; ++i) dest[n++] = playedHits[scope.startIndex2 + i];
+    return n;
 }
 
 //==============================================================================

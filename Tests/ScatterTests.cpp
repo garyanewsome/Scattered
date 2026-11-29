@@ -82,6 +82,172 @@ bool samePattern(const Pattern& a, const Pattern& b) {
     return true;
 }
 
+// One processor in Destroy mode, free of any host, fed MIDI at absolute sample positions.
+struct DestroyRun {
+    Audio audio;
+    std::vector<std::pair<int, juce::MidiMessage>> out;
+    int ons() const { int n = 0; for (auto& e : out) n += e.second.isNoteOn() ? 1 : 0; return n; }
+    // Every note-on is closed, nothing is closed twice, and no pitch is ever opened while already open.
+    bool paired() const {
+        std::set<int> open;
+        for (auto& e : out) {
+            const int key = e.second.getChannel() * 128 + e.second.getNoteNumber();
+            if (e.second.isNoteOn()) { if (!open.insert(key).second) return false; }
+            else if (e.second.isNoteOff()) { if (open.erase(key) == 0) return false; }
+        }
+        return open.empty();
+    }
+    std::vector<int> onTimes() const { std::vector<int> t; for (auto& e : out) if (e.second.isNoteOn()) t.push_back(e.first); return t; }
+};
+
+using Notes = std::vector<std::pair<int, int>>;      // (sample position, note number)
+
+void feed(ScatterAudioProcessor& proc, DestroyRun& r, const Notes& notes, int block, int total) {
+    juce::AudioBuffer<float> buf(2, block);
+    const int base = (int) r.audio.l.size();
+    for (int s = 0; s < total; s += block) {
+        const int n = std::min(block, total - s);
+        buf.setSize(2, n, false, false, true);
+        juce::MidiBuffer midi;
+        for (auto& note : notes)
+            if (note.first >= s && note.first < s + n)
+                midi.addEvent(juce::MidiMessage::noteOn(10, note.second, 0.9f), note.first - s);
+        proc.processBlock(buf, midi);
+        for (auto meta : midi) r.out.push_back({ base + s + meta.samplePosition, meta.getMessage() });
+        for (int i = 0; i < n; ++i) { r.audio.l.push_back(buf.getSample(0, i)); r.audio.r.push_back(buf.getSample(1, i)); }
+    }
+}
+
+std::unique_ptr<ScatterAudioProcessor> destroyProc(int block, const Params& params) {
+    auto proc = std::make_unique<ScatterAudioProcessor>();
+    proc->setPlayConfigDetails(0, 2, 48000.0, block);
+    proc->prepareToPlay(48000.0, block);
+    setParam(*proc, "mode", 1.0f); setParam(*proc, "sync", 1.0f); setParam(*proc, "play", 1.0f);
+    setParam(*proc, "reverb", 0.0f); setParam(*proc, "mutate", 0.0f); setParam(*proc, "midi_out", 1.0f);
+    for (auto& kv : params) setParam(*proc, kv.first, kv.second);
+    return proc;
+}
+
+// 24000 samples per beat; a hit on every eighth for `bars` bars.
+Notes eighths(int bars) {
+    Notes n;
+    static const int pitches[8] = { 36, 42, 38, 42, 36, 46, 38, 42 };
+    for (int i = 0; i < bars * 8; ++i) n.push_back({ i * 12000, pitches[i % 8] });
+    return n;
+}
+
+void testDestroyLive() {
+    std::cout << "[10] Destroy mode: the chop\n";
+    {
+        bool inside = true, ordered = true, same = true;
+        int split = 0, dropped = 0;
+        for (uint32_t s = 0; s < 2000; ++s) {
+            const auto c = destroy::chop(1.0f, 4, 0.3f, s), d = destroy::chop(1.0f, 4, 0.3f, s);
+            same &= c.count == d.count;
+            for (int i = 0; i < c.count; ++i) {
+                inside &= c.segments[i].start >= 0.f && c.segments[i].start + c.segments[i].length <= 1.0001f;
+                if (i > 0) ordered &= c.segments[i].start >= c.segments[i - 1].start + c.segments[i - 1].length;
+                same &= c.segments[i].start == d.segments[i].start;
+            }
+            split += c.count > 1; dropped += c.count == 0;
+        }
+        check(inside && ordered, "re-triggers stay inside the hit's span, in order, without overlapping");
+        check(same, "the same seed chops the same way");
+        check(split > 500 && dropped > 50, "hits get split (" + juce::String(split) + " of 2000) and dropped (" + juce::String(dropped) + ")");
+        check(destroy::chop(1.0f, 4, 1.0f, 5).count == 0, "drop 100% removes the hit");
+        int whole = 0;
+        for (uint32_t s = 0; s < 200; ++s) { const auto c = destroy::chop(0.5f, 2, 0.0f, s); whole += c.count == 1 && c.segments[0].start == 0.f; }
+        check(whole == 200, "a span of one grid cell cannot split, and with drop 0 always plays");
+        check(destroy::laneForNote(36) == 0 && destroy::laneForNote(38) == 2 && destroy::laneForNote(42) == 3 && destroy::laneForNote(46) == 4,
+              "General MIDI kick, snare and hats land on the matching lanes");
+        bool lanesOk = true; for (int i = 0; i < 128; ++i) lanesOk &= destroy::laneForNote(i) >= 0 && destroy::laneForNote(i) < kLanes;
+        check(lanesOk, "every MIDI note maps to a lane");
+    }
+
+    std::cout << "[11] Destroy mode: live MIDI\n";
+    const int total = 192000 + 48000;           // two bars of playing, then time for the tail
+    {
+        auto p = destroyProc(512, {});
+        DestroyRun idle; feed(*p, idle, {}, 512, 96000);
+        check(peak(idle.audio) == 0.0f && idle.out.empty(), "no input: silent, no loop of its own");
+
+        auto q = destroyProc(512, {}); DestroyRun a; feed(*q, a, eighths(2), 512, total);
+        check(peak(a.audio) > 0.1f && peak(a.audio) <= 1.0f, "played hits sound (peak " + juce::String(peak(a.audio), 2) + ")");
+        check(a.ons() > 0 && a.paired(), "MIDI out: " + juce::String(a.ons()) + " notes from 16 hits, every one closed");
+        const auto times = a.onTimes();
+        bool onGrid = true; for (int t : times) onGrid &= std::abs(t % 6000 - 0) <= 1 || std::abs(t % 6000 - 6000) <= 1;
+        check(onGrid, "re-triggers land on the 1/16 grid");
+
+        auto r = destroyProc(512, {}); DestroyRun b; feed(*r, b, eighths(2), 512, total);
+        check(a.audio.l == b.audio.l && a.onTimes() == b.onTimes(), "the same playing and seed give the same result");
+        auto s = destroyProc(64, {}); DestroyRun c; feed(*s, c, eighths(2), 64, total);
+        const auto ct = c.onTimes();
+        bool blockSame = ct.size() == times.size();
+        for (size_t i = 0; blockSame && i < ct.size(); ++i) blockSame = std::abs(ct[i] - times[i]) <= 1;
+        check(blockSame, "64 and 512 samples per block give the same timing");
+        auto u = destroyProc(512, { {"pattern_seed", 999} }); DestroyRun d; feed(*u, d, eighths(2), 512, total);
+        check(d.onTimes() != times, "a different beat seed destroys it differently");
+
+        auto v = destroyProc(512, { {"drop", 1.0f} }); DestroyRun e; feed(*v, e, eighths(2), 512, total);
+        check(peak(e.audio) == 0.0f && e.out.empty(), "drop 100%: nothing gets through");
+        auto w = destroyProc(512, { {"drop", 0.0f}, {"chop_span", 0.0f}, {"chop_grid", 0.0f} }); DestroyRun f; feed(*w, f, eighths(2), 512, total);
+        check(f.ons() == 16 && f.paired(), "drop 0 with a one-cell span passes all 16 hits through");
+
+        auto x = destroyProc(512, { {"midi_out", 0.0f} }); DestroyRun g; feed(*x, g, eighths(2), 512, total);
+        check(g.out.empty() && g.audio.l == a.audio.l, "MIDI out off: nothing is sent (input is not echoed), audio unchanged");
+    }
+    {
+        // Seed repeats each loop with mutate at 0, drifts with it up.
+        Notes two = eighths(4);
+        auto times = [&](float mutate) {
+            auto p = destroyProc(512, { {"mutate", mutate} });
+            DestroyRun r; feed(*p, r, two, 512, 384000 + 48000);
+            std::vector<int> first, second;
+            // Skip the first beat of each window: it also holds re-triggers spilling over from the loop before.
+            for (int t : r.onTimes()) {
+                if (t >= 24000 && t < 192000 - 100) first.push_back(t);
+                else if (t >= 192000 + 24000 && t < 384000 - 100) second.push_back(t - 192000);
+            }
+            return std::make_pair(first, second);
+        };
+        const auto still = times(0.0f), moving = times(1.0f);
+        check(still.first == still.second, "mutate 0: the second loop is destroyed exactly like the first");
+        check(moving.first != moving.second, "mutate up: later loops differ");
+    }
+    {
+        auto p = destroyProc(512, { {"play", 0.0f}, {"drop", 0.0f} });
+        DestroyRun r; feed(*p, r, { { 100, 36 } }, 512, 48000);
+        check(r.ons() >= 1 && r.paired() && r.onTimes().front() == 100, "plays live with the transport stopped, sample accurate");
+
+        for (const char* id : { "mode", "midi_out" }) {
+            auto q = destroyProc(256, { {"drop", 0.0f}, {"chop_span", 2.0f}, {"chop_grid", 0.0f} });
+            DestroyRun s; feed(*q, s, { { 0, 36 }, { 10, 38 }, { 20, 42 } }, 256, 512);
+            setParam(*q, id, 0.0f);
+            feed(*q, s, {}, 256, 96000);
+            check(s.ons() > 0 && s.paired(), juce::String("turning ") + id + " off mid-note leaves nothing hanging");
+        }
+
+        auto m = destroyProc(512, { {"drop", 0.0f}, {"lane1_mute", 1.0f} });
+        DestroyRun t; feed(*m, t, { { 0, 36 } }, 512, 48000);
+        check(peak(t.audio) == 0.0f && t.out.empty(), "a muted lane is silent in audio and MIDI");
+
+        auto flood = destroyProc(512, { {"drop", 0.0f}, {"chop_span", 2.0f}, {"chop_grid", 2.0f} });
+        Notes many; for (int i = 0; i < 3000; ++i) many.push_back({ i * 4, 35 + i % 40 });
+        DestroyRun u; feed(*flood, u, many, 512, 192000);
+        check(peak(u.audio) <= 1.0f && u.paired(), "3000 hits at once: bounded, finite, nothing hanging");
+
+        auto loop = destroyProc(512, {});
+        setParam(*loop, "mode", 0.0f);
+        DestroyRun v; feed(*loop, v, { { 0, 36 } }, 512, 96000);
+        check(v.out.empty() && peak(v.audio) > 0.1f, "Loop mode still plays its own loop and sends no MIDI");
+    }
+    {
+        auto p = destroyProc(512, {});
+        p->setCurrentProgram(2);
+        check(p->destroyMode(), "choosing a preset keeps you in Destroy mode");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -453,6 +619,8 @@ int main(int argc, char** argv) {
         std::cout << "        density 100%, chaos 100%, 160 BPM, reverb on: " << juce::String(pct, 2) << " % of real time\n";
         check(pct < 25.0, "stays cheap under the busiest settings");
     }
+
+    testDestroyLive();
 
     std::cout << (failures == 0 ? "\nALL PASSED\n" : "\nFAILURES: " + std::to_string(failures) + "\n");
     return failures == 0 ? 0 : 1;

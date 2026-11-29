@@ -51,7 +51,8 @@ namespace Presets
 
     inline bool isUsageParam (const juce::String& id)
     {
-        return id == "master" || id == "sync" || id == "play" || id == "tempo" || id == "midi_seed";
+        return id == "master" || id == "sync" || id == "play" || id == "tempo" || id == "midi_seed"
+            || id == "mode" || id == "midi_out";
     }
 
     inline void applyValues (juce::AudioProcessor& proc, const std::vector<std::pair<juce::String, float>>& values)

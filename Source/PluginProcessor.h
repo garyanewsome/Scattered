@@ -6,6 +6,7 @@
 #include "DrumLibrary.h"
 #include "PatternGenerator.h"
 #include "ScatterEngine.h"
+#include "Destroy.h"
 
 class ScatterAudioProcessor : public juce::AudioProcessor {
 public:
@@ -23,7 +24,7 @@ public:
 
     const juce::String getName() const override { return "Scatter Loop"; }
     bool acceptsMidi() const override { return true; }
-    bool producesMidi() const override { return false; }
+    bool producesMidi() const override { return true; }
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 2.0; }
 
@@ -51,6 +52,16 @@ public:
     std::atomic<long long> currentLoop { 0 };
     std::atomic<uint32_t> laneHits[scatter::kLanes] {};
 
+    // Destroy mode. The hits actually played are handed to the editor through a small
+    // single-producer, single-consumer queue so the grid can draw them.
+    struct PlayedHit { float beat; float velocity; int lane; };
+    int readPlayedHits(PlayedHit* dest, int maxHits);
+    std::atomic<float> destroyBeat { 0.0f };       // position in the loop, running or not
+    std::atomic<float> destroyLoopBeats { 8.0f };
+    bool destroyMode() const { return pMode->load() > 0.5f; }
+    static int gridFromChoice(int index) { static const int g[3] = { 2, 4, 8 }; return g[index < 0 ? 0 : (index > 2 ? 2 : index)]; }
+    static float spanFromChoice(int index) { static const float s[3] = { 0.5f, 1.0f, 2.0f }; return s[index < 0 ? 0 : (index > 2 ? 2 : index)]; }
+
     juce::AudioProcessorValueTreeState apvts;
 
     static int barsFromChoice(int index) { static const int b[4] = { 1, 2, 4, 8 }; return b[index & 3]; }
@@ -69,6 +80,36 @@ private:
     std::atomic<float>* pLaneVol[scatter::kLanes] {};
     std::atomic<float>* pLaneMute[scatter::kLanes] {};
     std::atomic<float>* pLaneSound[scatter::kLanes] {};
+
+    std::atomic<float>* pMode = nullptr; std::atomic<float>* pSpan = nullptr; std::atomic<float>* pGrid = nullptr;
+    std::atomic<float>* pDrop = nullptr; std::atomic<float>* pMidiOut = nullptr;
+
+    // What one block needs to know to destroy hits.
+    struct Block {
+        int numSamples = 0;
+        double bps = 0.0;                           // beats per sample
+        double clock = 0.0;                         // our beat clock at the first sample
+        double songBeat = 0.0;                      // loop position source at the first sample
+        double loopBeats = 8.0;
+        int grid = 4;
+        float span = 1.0f, drop = 0.3f, mutate = 0.0f;
+        uint32_t seed = 0;
+    };
+    void processDestroy(juce::MidiBuffer& midi, const Block& block, bool running, const float* laneGain, const int* laneSound);
+    void destroyHit(const Block& block, double songBeat, double clockAt, float duration, int note, int channel, float velocity, bool fromFile);
+    void releaseNotes(int sampleOffset);            // note-offs for everything still sounding on MIDI out
+    void resetDestroy();
+
+    scatter::destroy::Queue pending;
+    juce::MidiBuffer midiOut;
+    double noteOffAt[16][128];                      // clock beat of the note-off owed, negative = silent
+    int notesOn = 0;
+    double destroyClock = 0.0;                      // advances every block, never jumps
+    double idleBeat = 0.0;                          // song position while the transport is stopped
+    bool wasDestroying = false, wasMidiOut = false;
+
+    juce::AbstractFifo playedFifo { 512 };
+    PlayedHit playedHits[512] {};
 
     DrumLibrary library;
     scatter::ScatterEngine engine;
