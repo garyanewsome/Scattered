@@ -89,6 +89,25 @@ private:
     void refreshDestroyDisplay();
     void chooseMidiFile();
 
+    // MIDI export: click to save a file, or drag the button straight onto a DAW track.
+    struct DragButton : juce::TextButton {
+        std::function<void()> onPress, onDragOut;
+        bool dragged = false;
+        void mouseDown(const juce::MouseEvent& e) override { dragged = false; if (onPress) onPress(); juce::TextButton::mouseDown(e); }
+        void mouseDrag(const juce::MouseEvent& e) override {
+            if (!dragged && isEnabled() && e.getDistanceFromDragStart() > 6) { dragged = true; if (onDragOut) onDragOut(); }
+            if (!dragged) juce::TextButton::mouseDrag(e);
+        }
+        void clicked() override { if (!dragged) juce::TextButton::clicked(); }
+    };
+    DragButton exportButton;
+    juce::ComboBox exportLoops;
+    long long exportFrom = 0;                       // the loop on the grid when the button was pressed
+    bool draggingOut = false;
+    juce::String exportName() const;
+    void saveMidi();
+    void dragMidiOut();
+
     juce::ComboBox presetBox;
     juce::TextButton prevPresetButton, nextPresetButton, savePresetButton;
     juce::Array<juce::File> userPresetFiles;

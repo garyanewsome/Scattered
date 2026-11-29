@@ -8,6 +8,7 @@
 #include "ScatteredEngine.h"
 #include "Destroy.h"
 #include "MidiSource.h"
+#include "MidiExport.h"
 
 class ScatteredAudioProcessor : public juce::AudioProcessor {
 public:
@@ -65,6 +66,11 @@ public:
     std::shared_ptr<const MidiSource> midiSource() const;
     // What loop number `loop` of the loaded file will play, for the editor's grid.
     void buildDestroyPreview(scattered::Pattern& out, long long loop) const;
+    // MIDI export (message thread): `loops` loops starting at loop `firstLoop`, as heard: Loop mode's pattern with
+    // its swing and mutation, or the destroyed version of a loaded file. Muted lanes are left out.
+    // Live playing in Destroy mode has no fixed loop, so there is nothing to export without a file.
+    bool canExportMidi() const { return !destroyMode() || midiSource() != nullptr; }
+    bool exportMidi(const juce::File& target, long long firstLoop, int loops) const;
     bool destroyMode() const { return pMode->load() > 0.5f; }
     static int gridFromChoice(int index) { static const int g[3] = { 2, 4, 8 }; return g[index < 0 ? 0 : (index > 2 ? 2 : index)]; }
     static float spanFromChoice(int index) { static const float s[3] = { 0.5f, 1.0f, 2.0f }; return s[index < 0 ? 0 : (index > 2 ? 2 : index)]; }
@@ -90,6 +96,9 @@ private:
 
     std::atomic<float>* pMode = nullptr; std::atomic<float>* pSpan = nullptr; std::atomic<float>* pGrid = nullptr;
     std::atomic<float>* pDrop = nullptr; std::atomic<float>* pMidiOut = nullptr;
+
+    std::atomic<float> lastBpm { 120.0f };          // what playback last ran at, for exported files
+    bool laneAudible(int lane) const { return pLaneMute[lane]->load() <= 0.5f && pLaneVol[lane]->load() > 0.0f; }
 
     // What one block needs to know to destroy hits.
     struct Block {

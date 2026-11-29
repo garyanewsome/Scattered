@@ -358,6 +358,91 @@ void testDestroyFile() {
     }
 }
 
+struct Exported { std::vector<std::pair<int, int>> ons; double length = 0.0; bool paired = true; double bpm = 0.0; };
+
+// Reads an exported file back: (sample position at 120 BPM / 48 kHz, note) for every note-on.
+Exported readExport(const juce::File& f) {
+    Exported x;
+    juce::FileInputStream in(f);
+    juce::MidiFile midi;
+    if (!in.openedOk() || !midi.readFrom(in) || midi.getNumTracks() != 1) { x.paired = false; return x; }
+    std::set<int> open;
+    for (const auto* e : *midi.getTrack(0)) {
+        const auto& m = e->message;
+        const double beat = m.getTimeStamp() / midi.getTimeFormat();
+        if (m.isNoteOn()) { x.paired &= open.insert(m.getNoteNumber()).second; x.ons.push_back({ juce::roundToInt(beat * 24000.0), m.getNoteNumber() }); }
+        else if (m.isNoteOff()) x.paired &= open.erase(m.getNoteNumber()) == 1;
+        else if (m.isTempoMetaEvent()) x.bpm = 60.0 / m.getTempoSecondsPerQuarterNote();
+        x.length = std::max(x.length, beat);
+    }
+    x.paired &= open.empty();
+    return x;
+}
+
+void testMidiExport() {
+    std::cout << "[13] MIDI export\n";
+    const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory);
+    const auto out = dir.getChildFile("scattered-test-export.mid");
+    {
+        int sounds[kLanes]; for (int i = 0; i < kLanes; ++i) sounds[i] = DrumLibrary::indexOf(DrumLibrary::Kick, i);
+        int notes[kLanes]; midiexport::notesForSounds(sounds, notes);
+        std::set<int> distinct(notes, notes + kLanes);
+        check(notes[0] == 36 && (int) distinct.size() == kLanes, "lanes get General MIDI notes and never share one");
+    }
+    {
+        auto p = std::make_unique<ScatteredAudioProcessor>();
+        p->setPlayConfigDetails(0, 2, 48000.0, 512); p->prepareToPlay(48000.0, 512);
+        for (auto& kv : Params { {"density", 0.7f}, {"chaos", 0.5f}, {"swing", 0.6f}, {"mutate", 0.5f}, {"pattern_seed", 4321} })
+            setParam(*p, kv.first, kv.second);
+        const bool ok = p->exportMidi(out, 0, 1);
+        const auto one = readExport(out);
+        check(ok && one.paired && !one.ons.empty() && std::abs(one.length - 8.0) < 1.0e-6 && std::abs(one.bpm - 120.0) < 0.01,
+              "a loop exports as whole bars with tempo and every note closed (" + juce::String((int) one.ons.size()) + " notes)");
+
+        // The same hits the plugin plays: expected from the pattern itself.
+        Pattern pat; generatePattern(pat, 4321, 0.7f, 0.5f, 2);
+        int sounds[kLanes], notes[kLanes]; for (int i = 0; i < kLanes; ++i) sounds[i] = p->effectiveSound(i);
+        midiexport::notesForSounds(sounds, notes);
+        std::set<std::pair<int, int>> want, got(one.ons.begin(), one.ons.end());
+        for (int l = 0; l < kLanes; ++l)
+            for (int i = 0; i < pat.count[l]; ++i)
+                want.insert({ juce::roundToInt(std::llround(midiexport::swungBeat(pat.hits[l][i].beat, 0.6f) * 960.0) * 25.0), notes[l] });
+        check(want == got, "the exported notes are the loop's hits, with swing");
+
+        p->exportMidi(out, 0, 4); const auto four = readExport(out);
+        p->exportMidi(out, 2, 1); const auto third = readExport(out);
+        std::vector<std::pair<int, int>> slice;
+        for (auto n : four.ons) if (n.first >= 384000 && n.first < 576000) slice.push_back({ n.first - 384000, n.second });
+        std::sort(slice.begin(), slice.end()); auto t = third.ons; std::sort(t.begin(), t.end());
+        check(std::abs(four.length - 32.0) < 1.0e-6 && slice == t && t != one.ons, "several loops follow Mutate, and any one can be exported alone");
+
+        for (int i = 1; i <= kLanes; ++i) if (i != 1) setParam(*p, ("lane" + std::to_string(i) + "_mute").c_str(), 1.0f);
+        p->exportMidi(out, 0, 1); const auto solo = readExport(out);
+        bool only = true; for (auto n : solo.ons) only &= n.second == notes[0];
+        check(only, "muted lanes are left out");
+        setParam(*p, "lane1_mute", 1.0f);
+        const auto before = out.loadFileAsString().length();
+        check(!p->exportMidi(out, 0, 1) && out.loadFileAsString().length() == before, "everything muted: refused, existing file untouched");
+    }
+    {
+        const auto src = writeDrumFile("scattered-test-export-src.mid", 2);
+        auto p = destroyProc(512, { {"mutate", 0.4f} });
+        check(!p->canExportMidi() && !p->exportMidi(out, 0, 1), "Destroy mode without a file has nothing to export");
+        juce::String err; p->loadMidiSource(src, err);
+        DestroyRun run; feed(*p, run, {}, 512, 192000 * 3);
+        p->exportMidi(out, 1, 2); const auto x = readExport(out);
+        std::vector<std::pair<int, int>> heard;
+        for (auto& e : run.out)
+            if (e.second.isNoteOn() && e.first >= 192000 - 2 && e.first < 576000 - 2) heard.push_back({ e.first - 192000, e.second.getNoteNumber() });
+        auto got = x.ons; std::sort(got.begin(), got.end()); std::sort(heard.begin(), heard.end());
+        bool same = got.size() == heard.size();
+        for (size_t i = 0; same && i < got.size(); ++i) same = got[i].second == heard[i].second && std::abs(got[i].first - heard[i].first) <= 2;
+        check(x.paired && same && !got.empty(), "Destroy export matches what was heard in loops 2 and 3 (" + juce::String((int) got.size()) + " notes)");
+        auto back = MidiSource::load(out, err);
+        check(back != nullptr && back->loopBeats == 16.0, "an exported file loads back at the same length");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -735,6 +820,7 @@ int main(int argc, char** argv) {
 
     testDestroyLive();
     testDestroyFile();
+    testMidiExport();
 
     std::cout << (failures == 0 ? "\nALL PASSED\n" : "\nFAILURES: " + std::to_string(failures) + "\n");
     return failures == 0 ? 0 : 1;

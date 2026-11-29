@@ -50,6 +50,7 @@ target_sources(Scattered PRIVATE
     Source/ScatteredEngine.h
     Source/Destroy.h
     Source/MidiSource.h
+    Source/MidiExport.h
     Source/ScatteredLookAndFeel.h
     Source/Presets.h
 )

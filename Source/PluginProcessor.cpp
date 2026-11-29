@@ -179,6 +179,7 @@ void ScatteredAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
     const bool follow = pSync->load() < 0.5f && haveBeat;
     const bool isRunning = follow ? hostPlaying : pPlay->load() > 0.5f;
     const double bpm = std::max(20.0, hostBpm > 0.0 ? hostBpm : (double) pTempo->load());
+    lastBpm.store((float) bpm);
     const double bps = bpm / (60.0 * fs);                         // beats per sample
 
     // ---- generated material (rebuilt only on change; fixed arrays, no allocation)
@@ -248,7 +249,6 @@ void ScatteredAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
         const double b1 = b0 + bps * n;
         const double L = (double) basePattern.loopBeats;
         const float mutate = pMutate->load();
-        const float swing = pSwing->load() * 0.5f;                // fraction of a 16th, max half
 
         if (b0 >= 0.0) {
             playheadBeat.store((float) std::fmod(b0, L));
@@ -260,12 +260,7 @@ void ScatteredAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
                     if (laneGain[lane] <= 0.0f) continue;
                     for (int i = 0; i < pat.count[lane]; ++i) {
                         const Hit& h = pat.hits[lane][i];
-                        double pos = (double) k * L + (double) h.beat;
-                        if (swing > 0.0f) {                       // push every off-16th later
-                            const double s = h.beat * 4.0;
-                            if (std::abs(s - std::round(s)) < 1.0e-3 && ((long long) std::round(s)) % 2 == 1)
-                                pos += (double) swing * 0.25;
-                        }
+                        double pos = (double) k * L + midiexport::swungBeat((double) h.beat, pSwing->load());
                         // A hit within rounding error of a boundary must always land on the same side of it,
                         // or the same loop would be a sample early one time round and on time the next.
                         pos += 1.0e-4 * bps;
@@ -423,6 +418,66 @@ void ScatteredAudioProcessor::buildDestroyPreview(scattered::Pattern& out, long 
                 if (out.add(lane, h)) out.active[lane] = true;
             }
         }
+}
+
+bool ScatteredAudioProcessor::exportMidi(const juce::File& target, long long firstLoop, int loops) const
+{
+    loops = juce::jlimit(1, 64, loops);
+    firstLoop = std::max(0LL, firstLoop);
+    std::vector<midiexport::Note> notes;
+    double length = 0.0;
+
+    if (destroyMode()) {
+        const auto file = midiSource();
+        if (file == nullptr) return false;
+        Block b = blockSettings();
+        b.loopBeats = file->loopBeats;
+        length = b.loopBeats * loops;
+        const double from = (double) firstLoop * b.loopBeats;
+        // The loop before the first is included because its last hits can re-trigger over the start.
+        for (long long k = std::max(0LL, firstLoop - 1); k < firstLoop + loops; ++k)
+            for (const auto& n : file->notes) {
+                if (!laneAudible(destroy::laneForNote(n.note))) continue;
+                const double at = (double) k * b.loopBeats + n.beat;
+                const auto chopped = chopAt(b, at, n.duration, n.note);
+                for (int i = 0; i < chopped.count; ++i)
+                    notes.push_back({ at + chopped.segments[i].start - from, chopped.segments[i].length,
+                                      n.note, n.channel, n.velocity });
+            }
+    } else {
+        const uint32_t seed = effectivePatternSeed();
+        const float mutate = pMutate->load(), swing = pSwing->load();
+        auto base = std::make_unique<Pattern>();
+        generatePattern(*base, seed, pDensity->load(), pChaos->load(), barsFromChoice((int) pBars->load()));
+        const double L = base->loopBeats;
+        length = L * loops;
+        int sounds[kLanes], laneNote[kLanes];
+        for (int lane = 0; lane < kLanes; ++lane) sounds[lane] = effectiveSound(lane);
+        midiexport::notesForSounds(sounds, laneNote);
+        auto pattern = std::make_unique<Pattern>();
+        for (int i = 0; i < loops; ++i) {
+            const long long k = firstLoop + i;
+            *pattern = *base;
+            if (mutate > 0.f && k > 0) mutatePattern(*pattern, mixSeed(seed, (uint32_t) k), mutate);
+            for (int lane = 0; lane < kLanes; ++lane) {
+                if (!laneAudible(lane)) continue;
+                for (int h = 0; h < pattern->count[lane]; ++h) {
+                    const auto& hit = pattern->hits[lane][h];
+                    notes.push_back({ (double) i * L + midiexport::swungBeat((double) hit.beat, swing), midiexport::kHitBeats,
+                                      laneNote[lane], 10, hit.velocity });
+                }
+            }
+        }
+    }
+    if (notes.empty()) return false;
+    const auto midi = midiexport::makeFile(std::move(notes), length, (double) lastBpm.load());
+
+    juce::TemporaryFile temp(target);               // an existing file is only replaced by a complete one
+    {
+        juce::FileOutputStream out(temp.getFile());
+        if (!out.openedOk() || !midi.writeTo(out)) return false;
+    }
+    return temp.overwriteTargetFileWithTemporary();
 }
 
 void ScatteredAudioProcessor::destroyHit(const Block& b, double songBeat, double clockAt, float duration,

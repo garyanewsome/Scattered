@@ -106,6 +106,19 @@ ScatteredAudioProcessorEditor::ScatteredAudioProcessorEditor(ScatteredAudioProce
     addChildComponent(loadMidiButton);
     addChildComponent(clearMidiButton);
 
+    // ---- export
+    exportButton.setButtonText("EXPORT MIDI");
+    exportButton.onPress = [this] { exportFrom = std::max(0LL, shownLoop); };
+    exportButton.onDragOut = [this] { dragMidiOut(); };
+    exportButton.onClick = [this] { saveMidi(); };
+    addAndMakeVisible(exportButton);
+    for (int n : { 1, 2, 4, 8 }) exportLoops.addItem(juce::String(n) + (n == 1 ? " LOOP" : " LOOPS"), n);
+    exportLoops.setSelectedId((int) audioProcessor.apvts.state.getProperty("exportLoops", 1), juce::dontSendNotification);
+    if (exportLoops.getSelectedId() == 0) exportLoops.setSelectedId(1, juce::dontSendNotification);
+    exportLoops.onChange = [this] { audioProcessor.apvts.state.setProperty("exportLoops", exportLoops.getSelectedId(), nullptr); };
+    exportLoops.setTooltip("How many loops to export, starting with the one on the grid. More than one includes how Mutate changes it.");
+    addAndMakeVisible(exportLoops);
+
     // ---- lanes
     for (int i = 0; i < scattered::kLanes; ++i) {
         const auto colour = LAF::laneColour(i);
@@ -253,7 +266,7 @@ void ScatteredAudioProcessorEditor::promptSavePreset() {
 
 //==============================================================================
 bool ScatteredAudioProcessorEditor::isInterestedInFileDrag(const juce::StringArray& files) {
-    return files.size() == 1 && (files[0].endsWithIgnoreCase(".mid") || files[0].endsWithIgnoreCase(".midi"));
+    return !draggingOut && files.size() == 1 && (files[0].endsWithIgnoreCase(".mid") || files[0].endsWithIgnoreCase(".midi"));
 }
 
 void ScatteredAudioProcessorEditor::filesDropped(const juce::StringArray& files, int, int) {
@@ -286,6 +299,40 @@ void ScatteredAudioProcessorEditor::loadMidi(const juce::File& file) {
     repaint();
 }
 
+juce::String ScatteredAudioProcessorEditor::exportName() const {
+    return "Scattered beat " + juce::String(juce::roundToInt(param("pattern_seed")))
+           + (audioProcessor.destroyMode() ? " destroyed" : "") + " loop " + juce::String(exportFrom + 1);
+}
+
+void ScatteredAudioProcessorEditor::saveMidi() {
+    chooser = std::make_unique<juce::FileChooser>("Export MIDI",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(exportName() + ".mid"), "*.mid");
+    const long long from = exportFrom;
+    const int loops = exportLoops.getSelectedId();
+    chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                             | juce::FileBrowserComponent::warnAboutOverwriting,
+                         [this, from, loops](const juce::FileChooser& fc) {
+                             auto file = fc.getResult();
+                             if (file == juce::File()) return;
+                             if (!audioProcessor.exportMidi(file.withFileExtension("mid"), from, loops))
+                                 juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Export MIDI",
+                                     "Nothing was saved. Check that at least one lane is audible and the folder is writable.", {}, this);
+                         });
+}
+
+void ScatteredAudioProcessorEditor::dragMidiOut() {
+    // The DAW reads the file after the drop, so it is left in the temporary folder.
+    const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("Scattered MIDI");
+    if (!folder.createDirectory().wasOk()) return;
+    const auto file = folder.getNonexistentChildFile(exportName(), ".mid", true);
+    if (!audioProcessor.exportMidi(file, exportFrom, exportLoops.getSelectedId())) return;
+    draggingOut = true;                             // dropping it back on this window must not reload it
+    juce::Component::SafePointer<ScatteredAudioProcessorEditor> safe(this);
+    const bool started = juce::DragAndDropContainer::performExternalDragDropOfFiles(
+        { file.getFullPathName() }, false, &exportButton, [safe] { if (safe != nullptr) safe->draggingOut = false; });
+    if (!started) draggingOut = false;
+}
+
 void ScatteredAudioProcessorEditor::updateModeControls() {
     const bool destroy = audioProcessor.destroyMode();
     shownDestroy = destroy;
@@ -301,6 +348,12 @@ void ScatteredAudioProcessorEditor::updateModeControls() {
     swing.slider.setAlpha(destroy ? 0.3f : 1.0f);
     midiSeedToggle.button.setEnabled(!destroy);
     barsBox.box.setEnabled(!(destroy && file != nullptr));      // a loaded file sets the loop length
+    const bool exportable = !destroy || file != nullptr;
+    exportButton.setEnabled(exportable);
+    exportLoops.setEnabled(exportable);
+    exportButton.setTooltip(exportable ? "Drag onto a DAW track, or click to save a .mid file of the loop on the grid. "
+                                         "Muted lanes are left out."
+                                       : "Load a .mid to export its destroyed version. For live playing, turn on MIDI OUT and record it.");
     fileLabel.setText(midiError.isNotEmpty() ? midiError : file != nullptr ? file->name : juce::String("Live MIDI (no file)"),
                       juce::dontSendNotification);
 }
@@ -590,22 +643,26 @@ void ScatteredAudioProcessorEditor::resized() {
     // ---- generator row
     auto controls = area.removeFromTop((int) (kControlsHeight * s)).reduced((int) (14 * s), 0);
     auto rollCol = controls.removeFromLeft((int) (300 * s));
-    const int rh = (int) (30 * s), rgap = (int) (6 * s);
+    const int rh = (int) (30 * s);
     auto rowTop = rollCol.removeFromTop(rh + 4);
     rollAll.setBounds(rowTop.removeFromLeft((int) (92 * s)).reduced(2));
     rollBeats.setBounds(rowTop.removeFromLeft((int) (100 * s)).reduced(2));
     rollSounds.setBounds(rowTop.reduced(2));
-    rollCol.removeFromTop(rgap);
+    rollCol.removeFromTop((int) (4 * s));
     auto seedRow = rollCol.removeFromTop((int) (28 * s));
     beatSeed.setBounds(seedRow.removeFromLeft((int) (150 * s)).reduced(2));
     soundSeed.setBounds(seedRow.reduced(2));
     // (seed captions are drawn by the tooltip text; the two boxes sit under their buttons)
-    rollCol.removeFromTop(rgap);
+    rollCol.removeFromTop((int) (4 * s));
     auto modeRow = rollCol.removeFromTop((int) (28 * s));
     modeBox.box.setBounds(modeRow.removeFromLeft((int) (104 * s)).reduced(2));
     loadMidiButton.setBounds(modeRow.removeFromLeft((int) (94 * s)).reduced(2));
     midiOutToggle.button.setBounds(modeRow.reduced(2));
-    auto fileRow = rollCol.removeFromTop((int) (24 * s));
+    rollCol.removeFromTop((int) (2 * s));
+    auto exportRow = rollCol.removeFromTop((int) (28 * s));
+    exportButton.setBounds(exportRow.removeFromLeft((int) (198 * s)).reduced(2));
+    exportLoops.setBounds(exportRow.reduced(2));
+    auto fileRow = rollCol.removeFromTop((int) (20 * s));
     clearMidiButton.setBounds(fileRow.removeFromRight((int) (32 * s)).reduced(2));
     fileLabel.setBounds(fileRow);
     fileLabel.setFont(LAF::monoFont(10.5f * s, true));
