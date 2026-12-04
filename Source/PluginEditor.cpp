@@ -142,8 +142,10 @@ ScatteredAudioProcessorEditor::ScatteredAudioProcessorEditor(ScatteredAudioProce
     presetBox.setTooltip("Choose a factory or saved preset.");
     presetBox.setColour(juce::ComboBox::outlineColourId, white.withAlpha(0.7f));
     presetBox.onChange = [this] {
-        audioProcessor.apvts.state.setProperty("presetName", presetBox.getItemText(presetBox.getSelectedItemIndex()), nullptr);
         const int id = presetBox.getSelectedId();
+        // Remember the choice in the plugin state so it survives the window being closed and reopened.
+        audioProcessor.apvts.state.setProperty("presetName", presetBox.getItemText(presetBox.getSelectedItemIndex()), nullptr);
+        audioProcessor.apvts.state.setProperty("presetIsUser", id > 1000, nullptr);
         const int nFactory = (int) Presets::factory().size();
         if (id >= 1 && id <= nFactory) Presets::applyFactory(audioProcessor, id - 1);
         else if (id > 1000 && id - 1001 < userPresetFiles.size()) Presets::loadUser(audioProcessor, userPresetFiles[id - 1001]);
@@ -157,12 +159,7 @@ ScatteredAudioProcessorEditor::ScatteredAudioProcessorEditor(ScatteredAudioProce
     savePresetButton.onClick = [this] { promptSavePreset(); };
     for (auto* b : {&prevPresetButton, &nextPresetButton, &savePresetButton}) addAndMakeVisible(*b);
     refreshPresetList();
-    {
-        const juce::String remembered = audioProcessor.apvts.state.getProperty("presetName").toString();
-        if (remembered.isNotEmpty())
-            for (int i = 0; i < presetBox.getNumItems(); ++i)
-                if (presetBox.getItemText(i) == remembered) { presetBox.setSelectedItemIndex(i, juce::dontSendNotification); break; }
-    }
+    selectRememberedPreset();
 
     names.prepare(44100.0);
     refreshDisplayPattern();
@@ -177,6 +174,7 @@ ScatteredAudioProcessorEditor::ScatteredAudioProcessorEditor(ScatteredAudioProce
 
 ScatteredAudioProcessorEditor::~ScatteredAudioProcessorEditor() {
     stopTimer();
+    saveDialog.reset();
     setLookAndFeel(nullptr);
 }
 
@@ -248,20 +246,85 @@ void ScatteredAudioProcessorEditor::stepPreset(int delta) {
     }
 }
 
+// Reselect the remembered preset (the editor is rebuilt every time the window opens).
+// A user preset may share a factory preset's name, so prefer the matching kind.
+void ScatteredAudioProcessorEditor::selectRememberedPreset() {
+    const juce::String name = audioProcessor.apvts.state.getProperty("presetName").toString();
+    if (name.isEmpty()) return;
+    const bool isUser = audioProcessor.apvts.state.getProperty("presetIsUser");
+    int found = -1;
+    for (int i = 0; i < presetBox.getNumItems(); ++i)
+        if (presetBox.getItemText(i) == name) {
+            const bool sameKind = (presetBox.getItemId(i) > 1000) == isUser;
+            if (found < 0 || sameKind) found = i;
+            if (sameKind) break;
+        }
+    if (found >= 0) presetBox.setSelectedItemIndex(found, juce::dontSendNotification);
+}
+
 void ScatteredAudioProcessorEditor::promptSavePreset() {
-    auto* w = new juce::AlertWindow("Save preset", "Name this loop:", juce::MessageBoxIconType::NoIcon, this);
-    w->addTextEditor("name", "My Loop");
+    // Read the processor state, not the combo box: it is what the project saves.
+    const auto& state = audioProcessor.apvts.state;
+    showSaveNameDialog(Presets::suggestedSaveName(state.getProperty("presetName").toString(),
+                                                  state.getProperty("presetIsUser")),
+                       "Name this loop:");
+}
+
+void ScatteredAudioProcessorEditor::showSaveDialog(
+    std::unique_ptr<juce::AlertWindow> dialog,
+    std::function<void(ScatteredAudioProcessorEditor&, juce::AlertWindow&, int)> onClose) {
+    saveDialog = std::move(dialog);
+    // The callback runs later, possibly after the editor or this dialog is gone.
+    juce::Component::SafePointer<ScatteredAudioProcessorEditor> editor(this);
+    juce::Component::SafePointer<juce::AlertWindow> window(saveDialog.get());
+    saveDialog->enterModalState(true, juce::ModalCallbackFunction::create([editor, window, onClose](int result) {
+        if (editor == nullptr || window == nullptr) return;
+        window->setVisible(false);
+        onClose(*editor, *window, result);
+    }), false);
+}
+
+void ScatteredAudioProcessorEditor::showSaveNameDialog(const juce::String& name, const juce::String& message) {
+    auto w = std::make_unique<juce::AlertWindow>("Save preset", message, juce::MessageBoxIconType::NoIcon, this);
+    w->addTextEditor("name", name);
     w->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
     w->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-    w->enterModalState(true, juce::ModalCallbackFunction::create([this, w](int result) {
-        if (result == 1) {
-            const auto name = w->getTextEditorContents("name").trim();
-            if (name.isNotEmpty() && Presets::saveUser(audioProcessor, name)) {
-                audioProcessor.apvts.state.setProperty("presetName", name, nullptr);
-                refreshPresetList(name);
-            }
-        }
-    }), true);
+    auto* text = w->getTextEditor("name");
+    showSaveDialog(std::move(w), [](ScatteredAudioProcessorEditor& ed, juce::AlertWindow& win, int result) {
+        if (result != 1) return;
+        const auto typed = win.getTextEditorContents("name").trim();
+        const auto legal = juce::File::createLegalFileName(typed).trim();
+        const auto existing = Presets::findUser(legal);
+        if (legal.isEmpty())
+            ed.showSaveNameDialog(typed, "Please enter a name:");
+        else if (existing != juce::File())
+            ed.confirmOverwrite(existing.getFileNameWithoutExtension());
+        else if (Presets::isFactoryName(legal))
+            ed.showSaveNameDialog(typed, "That is a factory preset. Choose another name:");
+        else
+            ed.savePresetAs(legal);
+    });
+    text->selectAll();   // typing replaces the suggestion
+}
+
+void ScatteredAudioProcessorEditor::confirmOverwrite(const juce::String& existingName) {
+    auto w = std::make_unique<juce::AlertWindow>("Overwrite preset?",
+                                                 "\"" + existingName + "\" already exists. Replace it with the current loop?",
+                                                 juce::MessageBoxIconType::QuestionIcon, this);
+    // No Return shortcut: pressing it twice must not overwrite by accident.
+    w->addButton("Overwrite", 1);
+    w->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+    showSaveDialog(std::move(w), [existingName](ScatteredAudioProcessorEditor& ed, juce::AlertWindow&, int result) {
+        if (result == 1) ed.savePresetAs(existingName);
+        else ed.showSaveNameDialog(existingName, "Name this loop:");
+    });
+}
+
+void ScatteredAudioProcessorEditor::savePresetAs(const juce::String& name) {
+    if (! Presets::saveUser(audioProcessor, name)) return;
+    audioProcessor.apvts.state.setProperty("presetName", name, nullptr);
+    audioProcessor.apvts.state.setProperty("presetIsUser", true, nullptr);
+    refreshPresetList(name);
 }
 
 //==============================================================================

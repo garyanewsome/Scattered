@@ -92,6 +92,7 @@ void ScatteredAudioProcessor::setCurrentProgram(int index)
     currentProgram = index;
     Presets::applyFactory(*this, index);
     apvts.state.setProperty("presetName", Presets::factory()[(size_t) index].name, nullptr);
+    apvts.state.setProperty("presetIsUser", false, nullptr);
 }
 
 const juce::String ScatteredAudioProcessor::getProgramName(int index)

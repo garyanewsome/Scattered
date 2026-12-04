@@ -53,7 +53,13 @@ private:
 
     void refreshPresetList(const juce::String& selectName = {});
     void stepPreset(int delta);
+    void selectRememberedPreset();
     void promptSavePreset();
+    void showSaveNameDialog(const juce::String& name, const juce::String& message);
+    void confirmOverwrite(const juce::String& existingName);
+    void savePresetAs(const juce::String& name);
+    void showSaveDialog(std::unique_ptr<juce::AlertWindow>,
+                        std::function<void(ScatteredAudioProcessorEditor&, juce::AlertWindow&, int)> onClose);
     float param(const char* id) const { return audioProcessor.apvts.getRawParameterValue(id)->load(); }
 
     ScatteredAudioProcessor& audioProcessor;
@@ -111,6 +117,8 @@ private:
     juce::ComboBox presetBox;
     juce::TextButton prevPresetButton, nextPresetButton, savePresetButton;
     juce::Array<juce::File> userPresetFiles;
+    // Owned here so an open dialog goes away with the editor.
+    std::unique_ptr<juce::AlertWindow> saveDialog;
 
     // What the grid shows: the same kit and loop the audio thread is playing, regenerated here
     // (generation is deterministic) so no data is shared between threads.
