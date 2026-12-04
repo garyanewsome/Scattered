@@ -85,8 +85,18 @@ namespace Presets
         applyValues (proc, v);
     }
 
+    // Tests point this at a scratch folder so they never touch real presets.
+    inline juce::File& userDirectoryOverride()
+    {
+        static juce::File dir;
+        return dir;
+    }
+
     inline juce::File userDirectory()
     {
+        if (userDirectoryOverride() != juce::File())
+            return userDirectoryOverride();
+
         return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
                    .getChildFile ("Scattered").getChildFile ("Presets");
     }
@@ -97,6 +107,36 @@ namespace Presets
         userDirectory().findChildFiles (files, juce::File::findFiles, false, "*.scatteredpreset");
         files.sort();
         return files;
+    }
+
+    // The existing user preset called `name`, or File() if there is none. Case is
+    // ignored because the default macOS file system ignores it too.
+    inline juce::File findUser (const juce::String& name)
+    {
+        const auto legal = juce::File::createLegalFileName (name);
+        for (const auto& f : userPresetFiles())
+            if (f.getFileNameWithoutExtension().equalsIgnoreCase (legal))
+                return f;
+        return {};
+    }
+
+    inline bool isFactoryName (const juce::String& name)
+    {
+        for (const auto& p : factory())
+            if (name.equalsIgnoreCase (p.name))
+                return true;
+        return false;
+    }
+
+    // What the save dialog starts with: the current preset's own name, except that
+    // a factory preset can't be overwritten, so it is offered as a copy.
+    inline juce::String suggestedSaveName (const juce::String& current, bool currentIsUser)
+    {
+        if (current.isEmpty())
+            return "My Loop";
+        if (! currentIsUser && isFactoryName (current))
+            return current + " (copy)";
+        return current;
     }
 
     inline bool saveUser (juce::AudioProcessor& proc, const juce::String& name)
@@ -116,7 +156,10 @@ namespace Presets
                     e->setAttribute ("value", (double) ranged->convertFrom0to1 (ranged->getValue()));
                 }
 
-        return xml.writeTo (dir.getChildFile (juce::File::createLegalFileName (name) + ".scatteredpreset"));
+        auto target = findUser (name);
+        if (target == juce::File())
+            target = dir.getChildFile (juce::File::createLegalFileName (name) + ".scatteredpreset");
+        return xml.writeTo (target);
     }
 
     inline bool loadUser (juce::AudioProcessor& proc, const juce::File& file)

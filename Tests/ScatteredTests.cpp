@@ -443,6 +443,38 @@ void testMidiExport() {
     }
 }
 
+// --- save-dialog helpers: drive the real editor without a person at the keyboard
+// Modal callbacks are asynchronous and the first window is slow to open, so be generous.
+void pump() { juce::MessageManager::getInstance()->runDispatchLoopUntil(300); }
+
+juce::AlertWindow* openDialog() {
+    return dynamic_cast<juce::AlertWindow*>(juce::ModalComponentManager::getInstance()->getModalComponent(0));
+}
+
+void pressSave(juce::Component& editor) {
+    for (auto* child : editor.getChildren())
+        if (auto* b = dynamic_cast<juce::TextButton*>(child))
+            if (b->getButtonText() == "SAVE") b->onClick();
+}
+
+juce::ComboBox* presetBoxOf(juce::Component& editor) {
+    for (auto* child : editor.getChildren())
+        if (auto* box = dynamic_cast<juce::ComboBox*>(child))
+            if (box->getTextWhenNothingSelected() == "- PRESET -") return box;
+    return nullptr;
+}
+
+juce::String typedName() { auto* d = openDialog(); return d ? d->getTextEditorContents("name") : juce::String("<no dialog>"); }
+
+// 1 = Save / Overwrite, 0 = Cancel; optionally type a name first.
+void answer(int result, const char* type = nullptr) {
+    if (auto* d = openDialog()) {
+        if (type != nullptr) d->getTextEditor("name")->setText(type);
+        d->exitModalState(result);
+    }
+    pump();
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -821,6 +853,91 @@ int main(int argc, char** argv) {
     testDestroyLive();
     testDestroyFile();
     testMidiExport();
+
+    {
+        std::cout << "[14] SAVE prefills the current preset and asks before overwriting\n";
+        // A scratch folder: the real user presets are never read or written here.
+        const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                             .getChildFile("scattered-test-" + juce::Uuid().toString());
+        Presets::userDirectoryOverride() = dir;
+
+        ScatteredAudioProcessor proc;
+        auto editor = std::make_unique<ScatteredAudioProcessorEditor>(proc);
+        auto current = [&] { return proc.apvts.state.getProperty("presetName").toString(); };
+        auto savedDrive = [&](const char* file) {
+            auto xml = juce::XmlDocument::parse(dir.getChildFile(file));
+            if (xml != nullptr)
+                for (auto* e : xml->getChildWithTagNameIterator("PARAM"))
+                    if (e->getStringAttribute("id") == "density") return e->getDoubleAttribute("value");
+            return -1.0;
+        };
+        auto fileCount = [&] { return Presets::userPresetFiles().size(); };
+
+        pressSave(*editor);
+        check(typedName() == "My Loop", "no preset: default name (" + typedName() + ")");
+        setParam(proc, "density", 0.2f);
+        answer(1, "Mine");
+        check(openDialog() == nullptr && fileCount() == 1 && current() == "Mine", "a new name saves straight away");
+
+        setParam(proc, "density", 0.3f);        // tweak, then resave
+        pressSave(*editor);
+        check(typedName() == "Mine", "user preset: name is prefilled (" + typedName() + ")");
+        answer(1);
+        check(openDialog() != nullptr && openDialog()->getName() == "Overwrite preset?", "saving it asks to overwrite");
+        answer(0);
+        check(typedName() == "Mine" && std::abs(savedDrive("Mine.scatteredpreset") - 0.2) < 0.05,
+              "cancelling the overwrite returns to the name, file untouched");
+        answer(0);
+        check(openDialog() == nullptr && fileCount() == 1, "cancel closes without saving");
+
+        pressSave(*editor);
+        answer(1, "mine");                                // different case, same file on macOS
+        answer(1);
+        check(fileCount() == 1 && current() == "Mine" && std::abs(savedDrive("Mine.scatteredpreset") - 0.3) < 0.05,
+              "confirming overwrites the one file and keeps its name");
+
+        editor.reset();
+        editor = std::make_unique<ScatteredAudioProcessorEditor>(proc);
+        check(presetBoxOf(*editor)->getText() == "Mine", "reopened window still shows the preset");
+
+        proc.setCurrentProgram(1);
+        const juce::String factoryName = proc.getProgramName(1);
+        pressSave(*editor);
+        check(typedName() == factoryName + " (copy)", "factory preset: offered as a copy (" + typedName() + ")");
+        answer(1, factoryName.toRawUTF8());
+        check(openDialog() != nullptr && fileCount() == 1 && typedName() == factoryName, "a factory name is refused");
+        answer(1, "///");
+        check(openDialog() != nullptr && fileCount() == 1, "a name with nothing usable in it is refused");
+        answer(0);
+        check(current() == factoryName, "cancel leaves the current preset alone");
+
+        pressSave(*editor);
+        answer(1, "A/B: test");
+        check(current() == juce::File::createLegalFileName("A/B: test") && presetBoxOf(*editor)->getText() == current(),
+              "illegal characters: remembered name matches the file (" + current() + ")");
+
+        // A user preset that already shares a factory name (possible before this change).
+        Presets::saveUser(proc, factoryName);
+        proc.apvts.state.setProperty("presetName", factoryName, nullptr);
+        proc.apvts.state.setProperty("presetIsUser", true, nullptr);
+        juce::MemoryBlock blob;
+        proc.getStateInformation(blob);
+        ScatteredAudioProcessor restored;
+        restored.setStateInformation(blob.getData(), (int) blob.getSize());
+        auto restoredEditor = std::make_unique<ScatteredAudioProcessorEditor>(restored);
+        auto* box = presetBoxOf(*restoredEditor);
+        check(box->getText() == factoryName && box->getSelectedId() > 1000, "after reload the user one is selected, not the factory one");
+        pressSave(*restoredEditor);
+        check(typedName() == factoryName, "and its name is prefilled as is");
+
+        restoredEditor.reset();                           // window closed with the dialog open
+        pump();
+        check(openDialog() == nullptr, "closing the editor takes the dialog with it, no crash");
+
+        editor.reset();
+        Presets::userDirectoryOverride() = juce::File();
+        dir.deleteRecursively();
+    }
 
     std::cout << (failures == 0 ? "\nALL PASSED\n" : "\nFAILURES: " + std::to_string(failures) + "\n");
     return failures == 0 ? 0 : 1;

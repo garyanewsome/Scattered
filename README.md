@@ -20,7 +20,7 @@ approve it once; the steps are in *READ ME FIRST.txt* inside the disk image.
   pitched hits), **Mutate** how much it changes each time round.
 - **Swing**, **Space** (reverb), 1 to 8 bars, host sync or free run, and optional loop selection from MIDI keys.
 - Eight lanes, each with level, mute and a choice of any of 128 sounds.
-- Factory presets, plus your own (saved in `~/Library/Scattered/Presets`).
+- Factory presets, plus your own (saved in `~/Library/Scattered/Presets`). SAVE starts with the current preset's name and asks before overwriting; factory presets are saved as a copy.
 
 ## Destroy mode
 
