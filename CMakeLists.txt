@@ -6,7 +6,7 @@ if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES)
 endif()
 set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0" CACHE STRING "Target macOS deployment version" FORCE)
 
-project(Scattered VERSION 0.1.0 LANGUAGES C CXX OBJC OBJCXX)
+project(Scattered VERSION 0.1.1 LANGUAGES C CXX OBJC OBJCXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -22,7 +22,7 @@ set(JUCE_BUILD_EXTRAS OFF CACHE INTERNAL "")
 FetchContent_MakeAvailable(JUCE)
 
 juce_add_plugin(Scattered
-    VERSION "0.1.0"
+    VERSION "0.1.1"
     COMPANY_NAME "Gary A. Newsome"
     COMPANY_COPYRIGHT "Gary A. Newsome"
     BUNDLE_ID "com.garyanewsome.Scattered"
